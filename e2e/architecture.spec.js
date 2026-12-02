@@ -1,6 +1,277 @@
 import {test,expect} from '@playwright/test';
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'wait'});});
 
+test('hover and range changes render intermediate opacity frames in both directions',async({page})=>{
+ await fixture(page);await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ const canvas=page.locator('canvas'),viewport=page.locator('#viewport'),box=await canvas.boundingBox();let point;
+ for(const y of [.35,.5,.65,.8]){for(const x of [.5,.35,.65,.2,.8]){
+   await page.mouse.move(box.x+box.width*x,box.y+box.height*y);
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   if(await viewport.getAttribute('data-hover-layer')!=='none'){point={x:box.x+box.width*x,y:box.y+box.height*y};break;}
+ }if(point)break;}
+ expect(point).toBeTruthy();await page.mouse.move(0,0);await page.waitForTimeout(300);
+ // Warm the filtered render path so first-use GPU compilation does not consume
+ // the entire 120 ms transition in this frame-sampling test.
+ await page.locator('.range-start').press('ArrowRight');await page.waitForTimeout(300);
+ await page.locator('.range-start').press('Home');await page.waitForTimeout(300);
+ for(const action of ['hover','leave','hide','show']){
+   const frames=await page.evaluate(async({action,point})=>{
+     const canvas=document.querySelector('canvas'),sample=document.createElement('canvas');sample.width=160;sample.height=120;
+     const ctx=sample.getContext('2d',{willReadFrequently:true}),frames=[];
+     const start=performance.now();
+     const finished=new Promise(resolve=>{
+       function capture(){
+         // Capture in RAF, after Three.js draws and before WebGL discards its buffer.
+         ctx.drawImage(canvas,0,0,160,120);const pixels=ctx.getImageData(0,0,160,120).data;
+         frames.push({time:performance.now()-start,pixels});
+         if(performance.now()-start<450)requestAnimationFrame(capture);else resolve(frames);
+       }
+       requestAnimationFrame(capture);
+     });
+     if(action==='hover')canvas.dispatchEvent(new PointerEvent('pointermove',{pointerType:'mouse',clientX:point.x,clientY:point.y}));
+     else if(action==='leave')canvas.dispatchEvent(new PointerEvent('pointerleave',{pointerType:'mouse'}));
+     else document.querySelector('.range-start').dispatchEvent(new KeyboardEvent('keydown',{key:action==='hide'?'ArrowRight':'Home',bubbles:true}));
+     await finished;
+     const last=frames.at(-1).pixels;
+     return frames.map(({time,pixels})=>{
+       let difference=0;for(let i=0;i<pixels.length;i++)difference+=Math.abs(pixels[i]-last[i]);
+       return {time,difference:difference/pixels.length};
+     });
+   },{action,point});
+   const peak=Math.max(...frames.map(f=>f.difference));
+   expect(frames.filter(f=>f.difference>.1&&f.difference<peak-.1).length,`${action} should render intermediate frames, not a jump`).toBeGreaterThan(3);
+   // Ignore subpixel antialiasing noise once opacity has reached its target.
+   expect(Math.max(...frames.filter(f=>f.time>330).map(f=>f.difference)),`${action} should settle`).toBeLessThan(.02);
+ }
+ await expect(viewport).toHaveAttribute('data-layer','all');
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+});
+
+test('hovering a plane fades other planes and restores on leave without changing range or layout',async({page})=>{
+ let workers=0;page.on('worker',()=>workers++);await fixture(page);await page.goto('/');
+ await expect(page.locator('#status')).toContainText('已就绪');
+ const viewport=page.locator('#viewport'),canvas=page.locator('canvas');
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ const beforeWorkers=workers,key=await viewport.getAttribute('data-layout-key');
+ const layers=await viewport.getAttribute('data-visible-layers'),nodes=await viewport.getAttribute('data-visible-nodes');
+ const box=await canvas.boundingBox();let point;
+ for(const y of [.35,.5,.65,.8]){for(const x of [.5,.35,.65,.2,.8]){
+   await page.mouse.move(box.x+box.width*x,box.y+box.height*y);
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   if(await viewport.getAttribute('data-hover-layer')!=='none'){point={x:box.x+box.width*x,y:box.y+box.height*y};break;}
+ }if(point)break;}
+ expect(point).toBeTruthy();
+ await expect(page.locator('.plane-hover-label')).toBeVisible();
+ await page.mouse.move(0,0);await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await page.waitForTimeout(300); // Let the opacity transition settle before comparing endpoints.
+ const normal=await canvas.screenshot({path:'artifacts/hover-normal.png'});
+ await page.mouse.move(point.x,point.y);await expect(viewport).not.toHaveAttribute('data-hover-layer','none');
+ await page.waitForTimeout(300);
+ const faded=await canvas.screenshot({path:'artifacts/hover-faded.png'});expect(faded.equals(normal)).toBe(false);
+ await page.mouse.move(0,0);await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await page.waitForTimeout(300);
+ const restored=await canvas.screenshot({path:'artifacts/hover-restored.png'});
+ // WebGL antialiasing may differ by a handful of edge pixels after a draw;
+ // compare decoded pixels instead of PNG bytes and allow <0.01% variation.
+ const difference=await page.evaluate(async({a,b})=>{
+   async function decode(base64){const bitmap=await createImageBitmap(await(await fetch(`data:image/png;base64,${base64}`)).blob());
+     const offscreen=new OffscreenCanvas(bitmap.width,bitmap.height),ctx=offscreen.getContext('2d');ctx.drawImage(bitmap,0,0);
+     const pixels=ctx.getImageData(0,0,bitmap.width,bitmap.height).data;bitmap.close();return pixels;}
+   const one=await decode(a),two=await decode(b);let changed=0;
+   for(let i=0;i<one.length;i+=4)if(one[i]!==two[i]||one[i+1]!==two[i+1]||one[i+2]!==two[i+2])changed++;
+   return changed/(one.length/4);
+ },{a:normal.toString('base64'),b:restored.toString('base64')});
+ expect(difference).toBeLessThan(.0001);
+ await expect(viewport).toHaveAttribute('data-visible-layers',layers);
+ await expect(viewport).toHaveAttribute('data-visible-nodes',nodes);
+ await expect(viewport).toHaveAttribute('data-layout-key',key);expect(workers).toBe(beforeWorkers);
+ // Orbit gestures temporarily suppress hover. Touch never leaves a sticky hover state.
+ await page.mouse.move(point.x,point.y);await page.mouse.down();
+ await page.mouse.move(point.x+25,point.y+15,{steps:4});await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await page.mouse.up();await page.mouse.move(0,0);
+ await canvas.dispatchEvent('pointermove',{pointerType:'touch',clientX:point.x,clientY:point.y,buttons:0});
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await page.locator('#search').fill('JSONStorage');await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+ await page.mouse.move(point.x,point.y);await expect(page.locator('#inspector h2')).toHaveText('JSONStorage');
+ await page.mouse.move(0,0);await expect(page.locator('#inspector h2')).toHaveText('JSONStorage');
+});
+
+test('hover is suppressed near overhead and returns when the multi-layer view tilts back',async({page})=>{
+ await fixture(page);await page.goto('/');
+ await expect(page.locator('#status')).toContainText('已就绪');
+ const viewport=page.locator('#viewport'),box=await page.locator('canvas').boundingBox();
+ const x=box.x+box.width/2,y=box.y+box.height/2;
+ const layers=await viewport.getAttribute('data-visible-layers');
+ expect(layers.split(',').length).toBeGreaterThan(1);
+ const nextFrames=count=>page.evaluate(count=>new Promise(resolve=>{
+   function next(){if(--count<=0)resolve();else requestAnimationFrame(next);}
+   requestAnimationFrame(next);
+ }),count);
+ async function rotateTowardOverhead(degrees){
+   await page.mouse.move(x,y-box.height/4);
+   await page.mouse.down();
+   // A vertical drag of one canvas height is a full turn.
+   await page.mouse.move(x,y-box.height/4+box.height*degrees/360,{steps:5});
+   await page.mouse.up();
+   await page.mouse.move(x,y);
+   await nextFrames(30);
+ }
+
+ await page.mouse.move(x,y);
+ await expect(viewport).not.toHaveAttribute('data-hover-layer','none');
+ await rotateTowardOverhead(19); // Default is about 44° from vertical. Tilt to about 25°.
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await expect(page.locator('.plane-hover-label')).toBeHidden();
+ await expect(viewport).toHaveAttribute('data-visible-layers',layers);
+ await rotateTowardOverhead(-12); // About 37° from vertical, with the pointer still on the graph.
+ await expect(viewport).not.toHaveAttribute('data-hover-layer','none');
+
+ await page.locator('#front').click();
+ const layer=await viewport.getAttribute('data-visible-layers');
+ expect(layer.split(',')).toHaveLength(1);
+ await page.mouse.move(x,y);await nextFrames(2);
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await page.mouse.dblclick(x,y);
+ await expect(viewport).toHaveAttribute('data-visible-layers',layer);
+});
+
+test('double-clicking a plane focuses it and double-clicking the background restores all layers',async({page})=>{
+ await fixture(page);await page.goto('/');
+ await expect(page.locator('#status')).toContainText('已就绪');
+ const viewport=page.locator('#viewport'),box=await page.locator('canvas').boundingBox();
+ const layers=await viewport.getAttribute('data-visible-layers');
+ const nodes=await viewport.getAttribute('data-visible-nodes');
+ const edges=await viewport.getAttribute('data-visible-edges');
+ const key=await viewport.getAttribute('data-layout-key');
+ expect(layers.split(',').length).toBeGreaterThan(1);
+ async function findCanvasPoint(onPlane){
+   for(const y of onPlane?[.5,.35,.65,.8]:[.02,.98]){
+     for(const x of [.5,.25,.75,.02,.98]){
+       const point={x:box.x+box.width*x,y:box.y+box.height*y};
+       await page.mouse.move(point.x,point.y);
+       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+       const layer=await viewport.getAttribute('data-hover-layer');
+       if((layer!=='none')===onPlane)return {...point,layer};
+     }
+   }
+   throw new Error(onPlane?'No plane in view':'No blank canvas area in view');
+ }
+ await page.locator('#search').fill('JSONStorage');
+ await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+ await page.locator('#search').clear();
+ const plane=await findCanvasPoint(true);
+ await page.mouse.dblclick(plane.x,plane.y);
+ await expect(viewport).toHaveAttribute('data-visible-layers',plane.layer);
+ await expect(page.getByRole('slider',{name:'起始层',exact:true})).toHaveAttribute('aria-valuenow',plane.layer);
+ await expect(page.getByRole('slider',{name:'终止层',exact:true})).toHaveAttribute('aria-valuenow',plane.layer);
+ await expect(page.locator('#inspector h2')).toHaveCount(0);
+ const blank=await findCanvasPoint(false);
+ await page.mouse.dblclick(blank.x,blank.y);
+ await expect(viewport).toHaveAttribute('data-layer','all');
+ await expect(viewport).toHaveAttribute('data-visible-layers',layers);
+ await expect(viewport).toHaveAttribute('data-visible-nodes',nodes);
+ await expect(viewport).toHaveAttribute('data-visible-edges',edges);
+ await expect(viewport).toHaveAttribute('data-hover-layer','none');
+ await expect(viewport).toHaveAttribute('data-layout-key',key);
+});
+
+test('layout buttons are mutually exclusive and cache all three layouts',async({page})=>{
+ let workers=0;page.on('worker',()=>workers++);
+ await fixture(page);await page.goto('/');
+ await expect(page.locator('#status')).toContainText('已就绪');
+ const viewport=page.locator('#viewport');
+ const planar=page.getByRole('button',{name:'平面力导向',exact:true}),spatial=page.getByRole('button',{name:'空间力导向',exact:true});
+ const planarKey=await viewport.getAttribute('data-layout-key'),initialWorkers=workers;
+ await page.locator('.range-ticks button').first().click();
+ const layers=await viewport.getAttribute('data-visible-layers'),nodes=await viewport.getAttribute('data-visible-nodes');
+ const edges=await viewport.getAttribute('data-visible-edges');
+ await expect(planar).toHaveAttribute('aria-pressed','true');
+ await expect(spatial).toHaveAttribute('aria-pressed','false');
+ await spatial.click();
+ await expect(viewport).toHaveAttribute('data-layout-mode','spatial');
+ await expect(planar).toHaveAttribute('aria-pressed','false');
+ await expect(spatial).toHaveAttribute('aria-pressed','true');
+ await expect(viewport).toHaveAttribute('data-visible-layers',layers);
+ await expect(viewport).toHaveAttribute('data-visible-nodes',nodes);
+ await expect(viewport).toHaveAttribute('data-visible-edges',edges);
+ const spatialKey=await viewport.getAttribute('data-layout-key');
+ expect(spatialKey).not.toBe(planarKey);
+ await planar.click();
+ await expect(viewport).toHaveAttribute('data-layout-mode','planar');
+ await expect(viewport).toHaveAttribute('data-layout-key',planarKey);
+ await spatial.click();
+ await expect(viewport).toHaveAttribute('data-layout-key',spatialKey);
+ await expect(viewport).toHaveAttribute('data-layout-source','cache');
+ expect(workers).toBe(initialWorkers);
+
+ await spatial.click();
+ await expect(viewport).toHaveAttribute('data-layout-mode','elk');
+ await expect(planar).toHaveAttribute('aria-pressed','false');
+ await expect(spatial).toHaveAttribute('aria-pressed','false');
+ await expect(viewport).toHaveAttribute('data-visible-layers',layers);
+ const elkKey=await viewport.getAttribute('data-layout-key'),allWorkers=workers;
+ expect(new Set([planarKey,spatialKey,elkKey]).size).toBe(3);
+ await planar.click();
+ await expect(viewport).toHaveAttribute('data-layout-key',planarKey);
+ await planar.click();
+ await expect(viewport).toHaveAttribute('data-layout-key',elkKey);
+ await expect(viewport).toHaveAttribute('data-layout-source','cache');
+ expect(workers).toBe(allWorkers);
+});
+
+test('range handles drag independently, including after collapsing onto a single plane',async({page})=>{
+ await fixture(page);await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ const layers=(await page.locator('#viewport').getAttribute('data-visible-layers')).split(',');
+ const track=await page.locator('.range-track').boundingBox();
+ const lower=page.getByRole('slider',{name:'起始层',exact:true}),upper=page.getByRole('slider',{name:'终止层',exact:true});
+ async function drag(handle,x){const box=await handle.boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(x,track.y+track.height/2,{steps:8});await page.mouse.up();}
+ await drag(lower,track.x+track.width/(layers.length-1));
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-layers',layers.slice(1).join(','));
+ await page.locator(`.range-ticks button[data-layer="${layers[1]}"]`).click();
+ await expect(page.locator('#viewport')).toHaveAttribute('data-layer',layers[1]);
+ await drag(upper,track.x+track.width);await drag(lower,track.x);
+ await expect(page.locator('#viewport')).toHaveAttribute('data-layer','all');
+ await page.setViewportSize({width:760,height:900});
+ await expect(lower).toBeVisible();await expect(upper).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+for(const empty of [false,true])test(`${empty?'empty':'single-plane'} graph has a safe disabled range`,async({page})=>{
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));await fixture(page);
+ await page.route('**/api/graph?*',async route=>{const response=await route.fetch(),g=await response.json();
+   const nodes=empty?[]:g.nodes.map(n=>({...n,layer:4})),edges=empty?[]:g.edges;
+   await route.fulfill({json:{...g,nodes,edges,stats:{...g.stats,classes:nodes.length,edges:edges.length,layers:empty?0:1}}});
+ });
+ await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ await expect(page.locator('.range-start')).toBeDisabled();
+ await expect(page.locator('.range-end')).toBeDisabled();
+ await page.locator('#fit').click();await page.locator('#front').click();
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-layers',empty?'':'4');
+ expect(errors).toEqual([]);
+});
+
+test('layer range filters planes and their edges without recalculating layout',async({page})=>{
+ let workers=0;page.on('worker',()=>workers++);await fixture(page);
+ const response=page.waitForResponse(r=>r.url().includes('/api/graph?')&&r.ok());await page.goto('/');
+ const graph=await (await response).json();await expect(page.locator('#status')).toContainText('已就绪');
+ const layers=[...new Set(graph.nodes.map(n=>n.layer))].sort((a,b)=>a-b);
+ expect(layers.length).toBeGreaterThan(2);
+ const key=await page.locator('#viewport').getAttribute('data-layout-key'),initialWorkers=workers;
+ const lower=page.getByRole('slider',{name:'起始层',exact:true}),upper=page.getByRole('slider',{name:'终止层',exact:true});
+ await expect(lower).toBeVisible();await expect(upper).toBeVisible();
+ await lower.press('ArrowRight');await upper.press('ArrowLeft');
+ const from=layers[1],to=layers.at(-2),ids=new Set(graph.nodes.filter(n=>n.layer>=from&&n.layer<=to).map(n=>n.id));
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-layers',layers.slice(1,-1).join(','));
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-nodes',String(ids.size));
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-edges',String(graph.edges.filter(e=>ids.has(e.source)&&ids.has(e.target)).length));
+ await page.locator('#upright').click();await page.locator('#horizontal').click();
+ await expect(page.locator('#viewport')).toHaveAttribute('data-visible-layers',layers.slice(1,-1).join(','));
+ await lower.press('End');await expect(page.locator('#viewport')).toHaveAttribute('data-layer',String(to));
+ await upper.press('Home');await expect(page.locator('#viewport')).toHaveAttribute('data-layer',String(to));
+ await page.locator('#fit').click();await expect(page.locator('#viewport')).toHaveAttribute('data-layer','all');
+ await expect(page.locator('#viewport')).toHaveAttribute('data-layout-key',key);expect(workers).toBe(initialWorkers);
+});
+
 test('a saved plan with a failed layout can retry display without another model call',async({page})=>{
  const calls=await fixture(page);await page.goto('/');
  await expect(page.locator('#analyze-architecture')).toBeEnabled();
@@ -70,7 +341,7 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   let applied=null,draft=null,analyzes=0,current;
   await page.route('**/api/config',async route=>{
     const response=await route.fetch();const config=await response.json();
-    await route.fulfill({json:{...config,initialPath:config.samplePath,initialScope:'tinydb'}});
+    await route.fulfill({json:{...config,initialPath:config.samplePath,initialScope:'tinydb',initialLanguage:'python'}});
   });
   const planId='a'.repeat(32),jobId='b'.repeat(32);
   await page.route('**/api/architecture/current?*',async route=>{
@@ -95,11 +366,12 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
-test('current project renders without history, searches and focuses',async({page})=>{
+test('initial commit renders with history collapsed, searches and focuses',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await fixture(page);await page.goto('/');
   await expect(page.locator('#status')).toContainText('已就绪');
-  await expect(page.locator('.history')).toHaveCount(0);
+  await expect(page.locator('#commit-history')).toBeHidden();
+  await expect(page.locator('#history-toggle')).toBeEnabled();
   await expect(page.locator('canvas')).toBeVisible();
   await page.locator('#search').fill('JSONStorage');
   await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
@@ -112,6 +384,53 @@ test('current project renders without history, searches and focuses',async({page
   await page.getByRole('button',{name:'加载 TinyDB 样例'}).click();
   await expect(page.locator('#status')).toContainText('已就绪');
   expect(errors).toEqual([]);
+});
+
+test('history pages, follows the last selected commit and restores a cached layout', async ({page}) => {
+  const calls = await fixture(page);
+  await page.route('**/api/history?*', async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '3');
+    await route.fulfill({response: await route.fetch({url: url.href})});
+  });
+  await page.goto('/');
+  await expect(page.locator('#status')).toContainText('已就绪');
+  let workers = 0;
+  page.on('worker', () => workers++);
+  const current = page.locator('#current-commit');
+  const initial = await current.getAttribute('data-sha');
+  const viewport = page.locator('#viewport');
+  const initialLayout = await viewport.getAttribute('data-layout-key');
+  await page.locator('#history-toggle').click();
+  const rows = page.locator('.history-commit');
+  await expect(rows).toHaveCount(3);
+  await page.locator('#more-history').click();
+  await expect(rows).toHaveCount(6);
+  await expect(rows.first().locator('svg')).toBeVisible();
+  const first = await rows.nth(2).getAttribute('data-sha');
+  const last = await rows.nth(4).getAttribute('data-sha');
+  let release, started;
+  const blocked = new Promise(resolve => release = resolve);
+  const waiting = new Promise(resolve => started = resolve);
+  await page.route(`**/api/graph?**sha=${first}`, async route => {
+    started();
+    await blocked;
+    try { await route.continue(); } catch { /* superseded request may already be canceled */ }
+  });
+  await rows.nth(2).click();
+  await waiting;
+  try {
+    await rows.nth(4).click();
+    await expect(current).toHaveAttribute('data-sha', last);
+    await expect(rows.nth(4)).toHaveAttribute('aria-current', 'true');
+  } finally { release(); }
+  const count = workers;
+  await page.locator(`.history-commit[data-sha="${initial}"]`).click();
+  await expect(current).toHaveAttribute('data-sha', initial);
+  await expect(viewport).toHaveAttribute('data-layout-key', initialLayout);
+  await expect(viewport).toHaveAttribute('data-layout-source', 'cache');
+  expect(workers).toBe(count);
+  expect(calls()).toBe(0);
 });
 
 test('preview applies and restores without another model call',async({page})=>{
@@ -162,7 +481,7 @@ test('horizontal planes and narrow controls stay usable',async({page})=>{
   await fixture(page);await page.goto('/');
   await expect(page.locator('#status')).toContainText('已就绪');
   await expect(page.locator('#viewport')).toHaveAttribute('data-orientation','horizontal');
-  await page.locator('#layer-select').selectOption('0');
+  await page.locator('.range-ticks button[data-layer="0"]').click();
   await expect(page.locator('#viewport')).toHaveAttribute('data-layer','0');
   await page.getByRole('button',{name:'立式类框',exact:true}).click();
   await expect(page.getByRole('button',{name:'正视图',exact:true})).toBeVisible();

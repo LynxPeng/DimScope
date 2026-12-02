@@ -14,7 +14,7 @@ class ModelConfig:
     base_url: str = 'https://api.deepseek.com'
     model: str = 'deepseek-flash'
     thinking: str = 'disabled'
-    max_requests: int = 6
+    max_requests: int = 30
     max_tool_calls: int = 20
     max_output_tokens: int = 12000
     timeout: float = 120

@@ -11,7 +11,7 @@ try{
  await expect(page.locator('#status')).toContainText('已就绪');
  report.classes=await page.locator('#class-count').textContent();report.edges=await page.locator('#edge-count').textContent();
  await page.screenshot({path:'artifacts/elk-requests-overview.png',fullPage:true});
- await page.locator('#layer-select').selectOption('3');
+ await page.locator('.range-ticks button[data-layer="3"]').click();
  await page.screenshot({path:'artifacts/elk-requests-layer3.png',fullPage:true});
  report.key=await page.locator('#viewport').getAttribute('data-layout-key');const before=report.workers;
  await page.reload();await expect(page.locator('#viewport')).toHaveAttribute('data-view','architecture');

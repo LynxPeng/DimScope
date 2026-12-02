@@ -1,6 +1,7 @@
 import ELK from 'elkjs/lib/elk-api';
 import workerUrl from 'elkjs/lib/elk-worker.min.js?url';
-import {layoutWithElk} from './elk-layout';
+import {layoutWithElk,LAYOUT_SIGNATURE} from './elk-layout';
+import {spatialLayout} from './spatial-layout';
 import {cachedLayout} from './layout-cache';
 import type {LayoutStore} from './layout-cache';
 import type {Graph} from './types';
@@ -30,7 +31,7 @@ const store:LayoutStore={
     tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);
   });}finally{db.close();}},
 };
-async function compute(graph:Pick<Graph,'nodes'|'edges'>){
+async function compute(graph:Pick<Graph,'nodes'|'edges'>,planarForce=true){
   let worker:Worker|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   let rejectWorker:(error:Error)=>void=()=>{};
   const failed=new Promise<never>((_,reject)=>{rejectWorker=reject;});
@@ -42,7 +43,16 @@ async function compute(graph:Pick<Graph,'nodes'|'edges'>){
   }});
   try{
     timer=setTimeout(()=>rejectWorker(new Error('自动布局超过 30 秒，请缩小源码范围后重试。')),30000);
-    return await Promise.race([layoutWithElk(graph,engine),failed]);
+    return await Promise.race([layoutWithElk(graph,engine,planarForce),failed]);
   }finally{clearTimeout(timer);worker?.terminate();}
 }
-export function getLayout(project:string,graph:Pick<Graph,'nodes'|'edges'>){return cachedLayout(project,graph,store,compute);}
+export type LayoutMode='elk'|'planar'|'spatial';
+
+export function getLayout(project:string,graph:Pick<Graph,'nodes'|'edges'>,mode:LayoutMode='planar'):ReturnType<typeof cachedLayout>{
+  if(mode==='planar')return cachedLayout(project,graph,store,compute);
+  if(mode==='elk')return cachedLayout(project,graph,store,g=>compute(g,false),`${LAYOUT_SIGNATURE}:elk`);
+  return cachedLayout(project,graph,store,async()=>{
+    const planar=await getLayout(project,graph,'planar');
+    return spatialLayout(planar.layout,graph);
+  },`${LAYOUT_SIGNATURE}:spatial-1`);
+}

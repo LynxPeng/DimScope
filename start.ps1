@@ -1,6 +1,7 @@
 param(
     [string]$Repo = '',
     [string]$Scope = '',
+    [ValidateSet('auto', 'python', 'java')][string]$Language = 'auto',
     [int]$Port = 8765,
     [switch]$NoBrowser
 )
@@ -13,7 +14,7 @@ if (-not (Test-Path -LiteralPath $projectPython)) {
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'dist\index.html'))) {
     throw '缺少前端构建，请先运行 npm ci 和 npm run build。'
 }
-$serverArgs = @('-m', 'backend.server', '--port', "$Port")
+$serverArgs = @('-m', 'backend.server', '--port', "$Port", '--language', $Language.ToLowerInvariant())
 if ($Repo) { $serverArgs += @('--repo', $Repo, '--scope', $Scope) }
 if (-not $NoBrowser) { $serverArgs += '--open' }
 & $projectPython @serverArgs

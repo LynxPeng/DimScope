@@ -4,8 +4,8 @@
 
 ## 产品范围
 
-- 本地开发者工具：Python Git 仓库当前分支 HEAD → 类、成员、继承与引用 → 可交互三维类图。
-- 当前版本不实现 Git 历史时间轴。不得把存量历史读取代码或旧文档当作新增历史功能的需求。
+- 本地开发者工具：从 Python 或 Java Git 仓库的提交树选择提交，查看对应的类型、成员和关系及可交互三维 UML 类图。
+- 读取本地分支、远程跟踪引用、标签与 HEAD 可达的提交，保留真实父节点。仓库与源码范围共用活动层级基准，提交内容仍按 SHA 读取。
 - 默认水平类框；模块归属决定高度，同模块的类在同一平面。层内 ELK 正交路径，跨层直接连接类框。
 - LangGraph 架构分析是用户主动触发的可选功能。模型从结构摘要开始、按需读取源码；完整方案预览后整套接受或放弃，不自动应用。
 - 保留 AST 关系及证据；模型分层不得增删关系。无法确定的结构应呈现解析提示，不猜测为确定边。
@@ -36,24 +36,25 @@ npm run test:e2e
 
 ## 代码分工
 
-- `backend/analyzer.py`：Python AST、符号解析、类关系与模块依赖层。
+- `backend/analyzer.py`、`backend/java_analyzer.py`：Python AST、Java Tree-sitter、符号解析与共享依赖分层。Java 以包为分组，继承与接口实现分别保留；混合仓库按源码语言隔离分层。
 - `backend/repository.py`：Git 对象、固定提交与源码范围；不要执行目标项目代码或 checkout 用户仓库。
 - `backend/architecture_source.py`：结构摘要与四个只读源码工具，保持范围与预算约束。
 - `backend/architecture_models.py`：方案契约及所有模块唯一归属校验。
 - `backend/architecture_agent.py`、`architecture_jobs.py`：LangGraph 模型循环、调用预算、后台任务与进度。
 - `backend/architecture_store.py`：SQLite、草稿与已应用方案、事务和恢复。
+- `backend/history_store.py`、`backend/history_analysis.py`：共享层级基准、历史类登记、分析目标与证据来源。
 - `backend/server.py`：HTTP API、会话及静态资源。
 - `src/architecture-data.ts`：架构层到图的纯投影；不改变类关系。
 - `src/elk-layout.ts`：ELK 容器、端口、方向与坐标适配。
 - `src/layout-cache.ts`、`layout-client.ts`：结构指纹、缓存校验、IndexedDB 与 Worker 生命周期。
 - `src/layout-display.ts`、`scene.ts`：显示几何、Three.js 对象、相机、拾取与过滤。
-- `src/main.ts`、`architecture.ts`：界面状态、异步代次、预览和显示恢复。
+- `src/main.ts`、`architecture.ts`、`history.ts`：提交树、界面状态、异步代次、预览和显示恢复。
 
 ## 必须保持的行为
 
-1. 打开项目时固定 HEAD；未提交文件不进入分析，不自动拉取远程、切分支或修改目标仓库。
+1. 默认显示打开项目时的 HEAD。历史提交从 Git 对象读取，未提交文件不进入分析，不自动拉取远程、切分支或修改目标仓库。
 2. 旧项目请求、旧布局或旧模型任务的异步结果不能覆盖当前项目。加载失败应保留上次成功视图。
-3. 所有模块必须有合法且唯一的架构层归属后才能应用。无类模块参与架构分析，但不绘制空类框。
+3. 本次分析的目标模块必须全部获得合法且唯一的归属后才能应用。补充方案保留既有归属，整体替换在事务中切换基准。历史证据必须带来源 SHA。无类模块可参与架构分析，类图只绘制实际存在的类。
 4. 区分方案已写入数据库与视图切换成功；布局失败可以重试显示已保存方案，不再问模型。
 5. 布局结果包括节点、模块边界和完整路径。筛选、选中、方向切换、相机与窗口变化不调用布局器。
 6. 缓存键基于规范化项目路径/范围、图结构、层归属、类框尺寸与算法配置，不能使用临时 API 会话 ID。修改未纳入指纹的布局逻辑时，递增 `LAYOUT_SIGNATURE` 的适配器版本。

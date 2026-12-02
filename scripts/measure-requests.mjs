@@ -35,7 +35,7 @@ try {
     return await frames;
   }
   report.idle=await sampleFrames(false);report.orbit=await sampleFrames(true);
-  const before=performance.now();await page.getByLabel('查看依赖层').selectOption('1');
+  const before=performance.now();await page.locator('.range-ticks button[data-layer="1"]').click();
   report.isolateMs=Math.round(performance.now()-before);
   report.planarEdges=await page.locator('#viewport').getAttribute('data-planar-edges');
   await page.screenshot({path:'artifacts/requests-layer1.png',fullPage:true});

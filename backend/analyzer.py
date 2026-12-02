@@ -213,7 +213,9 @@ def analyze(sources):
         nodes.append({'id': ident, 'name': cls.name, 'qualname': info['qualname'], 'module': mod, 'path': path, 'line': cls.lineno, 'endLine': cls.end_lineno, 'attributes': list(attrs.values()), 'methods': methods, 'docstring': ast.get_docstring(cls) or '', 'fingerprint': fingerprint})
     edge_list = sorted(edges.values(), key=lambda e: (e['source'], e['target'], e['kind']))
     layers(nodes, edge_list)
-    return {'nodes': nodes, 'edges': edge_list, 'diagnostics': diagnostics, 'stats': {'files': len(sources), 'classes': len(nodes), 'edges': len(edge_list), 'layers': max((n['layer'] for n in nodes), default=-1) + 1}}
+    return {'nodes': nodes, 'edges': edge_list, 'diagnostics': diagnostics,
+            'modulePaths': {mod: info['path'] for mod, info in modules.items()},
+            'stats': {'files': len(sources), 'classes': len(nodes), 'edges': len(edge_list), 'layers': max((n['layer'] for n in nodes), default=-1) + 1}}
 
 
 def layers(nodes, edges):

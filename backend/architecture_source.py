@@ -3,35 +3,35 @@ import ast
 import hashlib
 import io
 import json
-import tokenize
-from pathlib import PurePosixPath
+from .analyzer import module_name, expression
+from .repository import analyze_sources
 
-from .analyzer import analyze, module_name, expression
-from .repository import EXCLUDED
-
-CONTEXT_FILES = {'readme', 'readme.md', 'readme.rst', 'pyproject.toml', 'setup.cfg'}
+README_FILES = {'readme', 'readme.md', 'readme.rst'}
+BUILD_FILES = {
+    'python': {'pyproject.toml', 'setup.cfg'},
+    'java': {'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'},
+}
 
 
 class Snapshot:
     @classmethod
-    def from_repository(cls, repo, revision='HEAD'):
+    def from_repository(cls, repo, revision='HEAD', *, paths=None, include_context=True, allow_empty=False):
         sha = repo.resolve(revision)
+        repo.select_language(sha)
         selected = []
-        for entry in repo.git('ls-tree', '-r', '-z', sha).split(b'\0'):
-            if not entry:
-                continue
-            metadata, raw_path = entry.split(b'\t', 1)
-            mode, kind, oid = metadata.split()
-            path = raw_path.decode('utf-8', errors='strict')
-            source = path.endswith('.py') and (not repo.scope or path.startswith(repo.scope + '/'))
-            context = '/' not in path and path.lower() in CONTEXT_FILES
-            if kind == b'blob' and mode != b'120000' and (source or context) and not any(p in EXCLUDED for p in PurePosixPath(path).parts):
+        context_files = README_FILES | BUILD_FILES[repo.language]
+        for path, oid in repo.blobs(sha):
+            source = (repo.language_at(path) == repo.language
+                      and (paths is None or path in paths))
+            context = (include_context and '/' not in path and path.lower() in context_files
+                       and (paths is None or path in paths or not allow_empty))
+            if source or context:
                 selected.append((path, oid, source))
         if sum(source for _, _, source in selected) > 1500:
-            raise ValueError('最多分析 1500 个 Python 文件，请缩小源码目录。')
+            raise ValueError('最多分析 1500 个源文件，请缩小源码目录。')
         requests = b'\n'.join(oid for _, oid, _ in selected) + (b'\n' if selected else b'')
-        sizes = repo.git('cat-file', '--batch-check=%(objectsize)', input=requests).splitlines() if selected else []
-        if any(int(s) > 2_000_000 for s in sizes) or sum(map(int, sizes)) > 25_000_000:
+        sizes = repo.blob_sizes(requests)
+        if any(size > 2_000_000 for size in sizes) or sum(sizes) > 25_000_000:
             raise ValueError('源码超过大小限制：单文件 2 MB、总计 25 MB。')
         stream = io.BytesIO(repo.git('cat-file', '--batch', input=requests) if selected else b'')
         sources, context = {}, {}
@@ -39,29 +39,58 @@ class Snapshot:
             size = int(stream.readline().split()[2])
             content = stream.read(size); stream.read(1)
             try:
-                encoding = tokenize.detect_encoding(io.BytesIO(content).readline)[0] if source else 'utf-8-sig'
-                decoded = content.decode(encoding)
+                decoded = repo.decode_source(content) if source else content.decode('utf-8-sig')
             except (UnicodeError, SyntaxError, LookupError) as exc:
                 if source:
                     raise ValueError(f'{path} 无法解码，无法生成完整架构方案。') from exc
                 continue
             (sources if source else context)[path] = decoded
-        return cls.from_sources(sources, repository=str(repo.root), scope=repo.scope, commit=sha, context=context)
+        return cls.from_sources(sources, repository=str(repo.root), scope=repo.scope, commit=sha,
+                                context=context, allow_empty=allow_empty, language=repo.language)
 
     @classmethod
-    def from_sources(cls, sources, repository='test-project', scope='', commit='test', context=None):
+    def from_sources(cls, sources, repository='test-project', scope='', commit='test', context=None,
+                     allow_empty=False, language='python'):
         self = cls()
+        self.language = language
         self.repository, self.scope, self.commit = repository, scope, commit
         self.sources = dict(sorted(sources.items()))
         self.files = {**(context or {}), **self.sources}
-        self.graph = analyze(self.sources)
-        self.graph.update(repository=repository, scope=scope, commit=commit, analysisMs=0)
-        blocking = [d for d in self.graph['diagnostics'] if d['kind'] in ('syntax', 'encoding')]
+        self.graph = analyze_sources(self.sources, language)
+        self.graph.update(repository=repository, scope=scope, commit=commit, language=language, analysisMs=0)
+        blocking = [d for d in self.graph['diagnostics'] if d['kind'] in ('syntax', 'encoding', 'duplicate')]
         if blocking:
             raise ValueError('源码无法完整解析：' + '; '.join(f"{d['path']}:{d['line']}" for d in blocking))
-        if not self.sources:
-            raise ValueError('当前源码目录没有可分析的 Python 模块。')
+        if not self.sources and not allow_empty:
+            raise ValueError('当前源码目录没有可分析的源文件。')
         self.modules, self.symbols = {}, {}
+        if language == 'java':
+            self._index_java()
+        else:
+            self._index_python()
+        self.fingerprint = hashlib.sha256(json.dumps(self.files, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        version = 'architecture-v1' if language == 'python' else 'architecture-java-v1'
+        self.input_id = hashlib.sha256(json.dumps([repository, scope, commit, self.fingerprint, version]).encode()).hexdigest()
+        return self
+
+    def _index_java(self):
+        for package, paths in self.graph['moduleSourcePaths'].items():
+            self.modules[package] = {'id': package, 'path': paths[0], 'paths': paths,
+                                     'kind': 'Java package', 'classes': [], 'functions': []}
+        bases = {}
+        for edge in self.graph['edges']:
+            if edge['kind'] in ('inherits', 'implements'):
+                bases.setdefault(edge['source'], []).append({'kind': edge['kind'], 'type': edge['target']})
+        for node in self.graph['nodes']:
+            symbol = {'id': node['id'], 'name': node['qualname'], 'path': node['path'],
+                      'start_line': node['line'], 'end_line': node['endLine'], 'kind': node['declaration'],
+                      'docstring': node['docstring'][:500], 'bases': bases.get(node['id'], []),
+                      'fields': [{k: a[k] for k in ('name', 'type', 'line')} for a in node['attributes']],
+                      'methods': [{k: m[k] for k in ('name', 'signature', 'line')} for m in node['methods']]}
+            self.symbols[node['id']] = symbol
+            self.modules[node['module']]['classes'].append(symbol)
+
+    def _index_python(self):
         for path, source in self.sources.items():
             tree = ast.parse(source)
             module = module_name(path)
@@ -92,13 +121,8 @@ class Snapshot:
                         collect(node.body, prefix); collect(node.orelse, prefix)
             collect(tree.body)
             self.modules[module] = info
-        digest = hashlib.sha256(json.dumps(self.files, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        self.fingerprint = digest
-        self.input_id = hashlib.sha256(json.dumps([repository, scope, commit, digest, 'architecture-v1']).encode()).hexdigest()
-        return self
-
     def summary(self):
-        return {'commit': self.commit, 'module_ids': list(self.modules), 'modules': list(self.modules.values()),
+        return {'commit': self.commit, 'language': self.language, 'module_ids': list(self.modules), 'modules': list(self.modules.values()),
                 'relationships': [{k: edge[k] for k in ('source', 'target', 'kind')} for edge in self.graph['edges']],
                 'diagnostics': self.graph['diagnostics'],
                 'context_files': [p for p in self.files if p not in self.sources]}

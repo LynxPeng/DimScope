@@ -29,7 +29,7 @@ function restore(value:unknown,graph:Structure):PlaneLayout|undefined{
       const ids=new Set(b.ids),grouped=new Set<string>(),modules=new Set<string>();
       if(ids.size!==b.ids.length||!ids.size)return;
       for(const m of b.modules){
-        if(!rect(m)||modules.has(m.module)||!m.ids.length)return;
+        if(!rect(m)||(m.y!==undefined&&!Number.isFinite(m.y))||modules.has(m.module)||!m.ids.length)return;
         modules.add(m.module);
         for(const id of m.ids){if(grouped.has(id)||!ids.has(id)||expected.get(id)?.module!==m.module)return;grouped.add(id);}
       }
@@ -40,8 +40,8 @@ function restore(value:unknown,graph:Structure):PlaneLayout|undefined{
     return {boards:data.boards,positions,routes};
   }catch{return;}
 }
-export async function cachedLayout(project:string,graph:Structure,store:LayoutStore,compute:(g:Structure)=>Promise<PlaneLayout>){
-  const key=await layoutFingerprint(project,graph);
+export async function cachedLayout(project:string,graph:Structure,store:LayoutStore,compute:(g:Structure)=>Promise<PlaneLayout>,version=LAYOUT_SIGNATURE){
+  const key=await layoutFingerprint(project,graph,version);
   let warning='';
   try{const layout=restore(await store.get(key),graph);if(layout)return {layout,key,source:'cache' as const,warning};}
   catch{warning='本地布局缓存不可用';}

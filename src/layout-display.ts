@@ -9,6 +9,6 @@ export function displayRoute(route:Point[],horizontal:boolean):Point[]{
 /** Compound-module constraints can conflict with global base-above-child order. */
 export function inheritanceExceptions(graph:Pick<Graph,'nodes'|'edges'>,layout:PlaneLayout){
   const layers=new Map(graph.nodes.map(n=>[n.id,n.layer]));
-  return graph.edges.filter(e=>e.kind==='inherits'&&layers.get(e.source)===layers.get(e.target)&&
+  return graph.edges.filter(e=>e.kind!=='references'&&layers.get(e.source)===layers.get(e.target)&&
     layout.positions.get(e.target)!.z>=layout.positions.get(e.source)!.z);
 }

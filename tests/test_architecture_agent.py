@@ -56,6 +56,52 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(fake.calls[-1]['final'])
         self.assertNotIn('plan', result)
 
+    def test_default_budget_allows_28_analysis_requests_and_two_submission_requests(self):
+        from backend.architecture_agent import analyze_architecture
+        invalid = sample_plan(self.snapshot)
+        invalid['assignments'] = []
+        fake = FakeModel([
+            *[{'role': 'assistant', 'content': '继续分析'} for _ in range(28)],
+            tool_call('submit_architecture', invalid, 'draft'),
+            tool_call('submit_architecture', sample_plan(self.snapshot), 'repair'),
+        ])
+        result = analyze_architecture(self.snapshot, ModelConfig(), fake)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['requests'], 30)
+        self.assertEqual([call['final'] for call in fake.calls], [False] * 28 + [True, True])
+
+    def test_large_project_sends_all_targets_within_budget_and_can_read_details(self):
+        from backend.architecture_agent import analyze_architecture
+        members = ''.join(f'    def method_{i}(self, argument: str) -> str: return argument\n' for i in range(80))
+        snapshot = Snapshot.from_sources({
+            'app.py': 'from storage import Storage\nclass Application:\n    storage: Storage\n' + members,
+            'storage.py': 'class Storage:\n' + members,
+            'empty.py': '# module has no classes\n',
+        })
+        limit = 1800
+        self.assertGreater(len(json.dumps(snapshot.summary())), limit)
+        fake = FakeModel([
+            tool_call('get_module_details', {'module_id': 'storage'}),
+            tool_call('submit_architecture', sample_plan(snapshot), 'call_2'),
+        ])
+        result = analyze_architecture(snapshot, ModelConfig(max_summary_chars=limit), fake)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['requests'], 2)
+        sent = fake.calls[0]['messages'][1]['content']
+        self.assertLessEqual(len(sent), limit)
+        summary = json.loads(sent)
+        self.assertEqual(set(summary['module_ids']), {'app', 'storage', 'empty'})
+        self.assertEqual(summary['targets']['storage'], {'path': 'storage.py', 'line': 1})
+        self.assertIn('storage', summary['module_dependencies']['app'])
+        self.assertIn('method_79', fake.calls[1]['messages'][-1]['content'])
+
+    def test_budget_too_small_for_targets_does_not_drop_modules_or_call_provider(self):
+        from backend.architecture_agent import analyze_architecture
+        fake = FakeModel([])
+        result = analyze_architecture(self.snapshot, ModelConfig(max_summary_chars=5), fake)
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(fake.calls, [])
+
     def test_tool_batch_cannot_exceed_budget(self):
         from backend.architecture_agent import analyze_architecture
         reply = tool_call('read_file', {'path': 'app.py', 'start_line': 1, 'end_line': 2})

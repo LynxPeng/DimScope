@@ -3,8 +3,9 @@ import type { Graph } from './types.ts';
 export const CARD_WIDTH = 6.4;
 export const CARD_DEPTH = 4.0;
 export type Point = {x: number; y: number; z: number};
-export type ModuleGroup = {module: string; ids: string[]; x: number; z: number; width: number; depth: number};
+export type ModuleGroup = {module: string; ids: string[]; x: number; y?: number; z: number; width: number; depth: number};
 export type Board = {layer: number; ids: string[]; x: number; y: number; z: number; width: number; depth: number; modules: ModuleGroup[]};
+export type RoutingObstacle = {left: number; right: number; top: number; bottom: number};
 
 /** A separate, deterministic 2D class diagram for each dependency layer. */
 export function layoutLayers(graph: Pick<Graph, 'nodes' | 'edges'>) {
@@ -39,7 +40,7 @@ export function layoutLayers(graph: Pick<Graph, 'nodes' | 'edges'>) {
       while (pending.size) {
         let progress = false;
         for (const id of pending) {
-          const bases = graph.edges.filter(e => e.kind === 'inherits' && e.source === id && moduleIds.includes(e.target)).map(e => e.target);
+          const bases = graph.edges.filter(e => e.kind !== 'references' && e.source === id && moduleIds.includes(e.target)).map(e => e.target);
           if (bases.some(base => !ranks.has(base))) continue;
           ranks.set(id, Math.max(0, ...bases.map(base => ranks.get(base)! + 1)));
           pending.delete(id); progress = true;
@@ -124,17 +125,35 @@ export function routeOnBoard(source: Point, target: Point, board: Board, positio
       : {...p, z: p.z + (dz >= 0 ? 1 : -1) * (CARD_DEPTH / 2 + padding)};
   };
   const a = port(source, target, .35), b = port(target, source, .35);
-  const xs = [...new Set([a.x, b.x, board.x - board.width / 2 + .3, board.x + board.width / 2 - .3, ...obstacles.flatMap(p => [p.x - CARD_WIDTH / 2 - .35, p.x + CARD_WIDTH / 2 + .35])])].sort((a, b) => a - b);
-  const zs = [...new Set([a.z, b.z, board.z - board.depth / 2 + 1.8, board.z + board.depth / 2 - .3, ...obstacles.flatMap(p => [p.z - CARD_DEPTH / 2 - .35, p.z + CARD_DEPTH / 2 + .35])])].sort((a, b) => a - b);
+  const boxes = obstacles.map(p => ({
+    left:p.x-CARD_WIDTH/2-.1,right:p.x+CARD_WIDTH/2+.1,
+    top:p.z-CARD_DEPTH/2-.1,bottom:p.z+CARD_DEPTH/2+.1,
+  }));
+  const y=source.y+.04;
+  const channel=routeOrthogonal({...a,y},{...b,y},boxes,.25,
+    [board.x-board.width/2+.3,board.x+board.width/2-.3],
+    [board.z-board.depth/2+1.8,board.z+board.depth/2-.3]);
+  return simplifyOrthogonal([port(source,target,0),...channel,port(target,source,0)]);
+}
+
+/** Route on a rectangular visibility grid, measured in the X/Z plane. */
+export function routeOrthogonal(a: Point, b: Point, obstacles: RoutingObstacle[], clearance: number, guidesX: number[] = [], guidesZ: number[] = []): Point[] {
+  const blocked = (x1: number, z1: number, x2: number, z2: number) => obstacles.some(({left,right,top,bottom}) =>
+    x1 === x2 ? x1 > left && x1 < right && Math.max(Math.min(z1, z2), top) < Math.min(Math.max(z1, z2), bottom)
+      : z1 > top && z1 < bottom && Math.max(Math.min(x1, x2), left) < Math.min(Math.max(x1, x2), right));
+  // Simple unobstructed paths need no graph search.
+  if (a.x===b.x||a.z===b.z) {
+    if (!blocked(a.x,a.z,b.x,b.z)) return [a,b];
+  } else {
+    for (const bend of [{x:a.x,y:a.y,z:b.z},{x:b.x,y:a.y,z:a.z}]) {
+      if (!blocked(a.x,a.z,bend.x,bend.z)&&!blocked(bend.x,bend.z,b.x,b.z)) return [a,bend,b];
+    }
+  }
+  const xs = [...new Set([a.x,b.x,...guidesX,...obstacles.flatMap(p=>[p.left-clearance,p.right+clearance])])].sort((a,b)=>a-b);
+  const zs = [...new Set([a.z,b.z,...guidesZ,...obstacles.flatMap(p=>[p.top-clearance,p.bottom+clearance])])].sort((a,b)=>a-b);
   const key = (x: number, z: number) => z * xs.length + x;
   const unpack = (key: number) => ({x: key % xs.length, z: Math.floor(key / xs.length)});
   const start = key(xs.indexOf(a.x), zs.indexOf(a.z)), goal = key(xs.indexOf(b.x), zs.indexOf(b.z));
-  const blocked = (x1: number, z1: number, x2: number, z2: number) => obstacles.some(o => {
-    const left = o.x - CARD_WIDTH / 2 - .1, right = o.x + CARD_WIDTH / 2 + .1;
-    const top = o.z - CARD_DEPTH / 2 - .1, bottom = o.z + CARD_DEPTH / 2 + .1;
-    return x1 === x2 ? x1 > left && x1 < right && Math.max(Math.min(z1, z2), top) < Math.min(Math.max(z1, z2), bottom)
-      : z1 > top && z1 < bottom && Math.max(Math.min(x1, x2), left) < Math.min(Math.max(x1, x2), right);
-  });
   const costs = new Map([[start, 0]]), previous = new Map<number, number>();
   const open = new Set([start]);
   const heuristic = (id: number) => {const p = unpack(id); return Math.abs(xs[p.x] - b.x) + Math.abs(zs[p.z] - b.z);};
@@ -155,9 +174,22 @@ export function routeOnBoard(source: Point, target: Point, board: Board, positio
       if (cost < (costs.get(next) ?? Infinity)) {costs.set(next, cost); previous.set(next, current); open.add(next);}
     }
   }
-  if (!costs.has(goal)) throw new Error('无法在类框间找到连线路径');
+  if (!costs.has(goal)) throw new Error('无法找到避开类框和包框的连线路径。');
   const route = [goal];
   while (route[0] !== start) route.unshift(previous.get(route[0])!);
-  const points = [port(source, target, 0), ...route.map(id => {const p = unpack(id); return {x: xs[p.x], y: source.y + .04, z: zs[p.z]};}), port(target, source, 0)];
-  return points.filter((p, i) => i === 0 || i === points.length - 1 || !((points[i-1].x === p.x && p.x === points[i+1].x) || (points[i-1].z === p.z && p.z === points[i+1].z)));
+  return route.map(id=>{const p=unpack(id);return {x:xs[p.x],y:a.y,z:zs[p.z]};});
+}
+
+export function simplifyOrthogonal(points: Point[]): Point[] {
+  const route: Point[]=[];
+  for (const point of points) {
+    const last=route.at(-1);
+    if (last&&last.x===point.x&&last.y===point.y&&last.z===point.z) continue;
+    const before=route.at(-2);
+    if (before&&last&&before.y===last.y&&last.y===point.y&&
+      ((before.x===last.x&&last.x===point.x&&(last.z-before.z)*(point.z-last.z)>=0)||
+       (before.z===last.z&&last.z===point.z&&(last.x-before.x)*(point.x-last.x)>=0))) route.pop();
+    route.push(point);
+  }
+  return route;
 }

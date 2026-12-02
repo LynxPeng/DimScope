@@ -40,8 +40,9 @@ class ArchitectureJobs:
                 self.store.update_run(ident, 'running', data)
             result = analyze_architecture(snapshot, self.config, model, progress)
             if result['status'] == 'complete':
-                self.store.save_draft(ident, result['plan'])
-                self.store.update_run(ident, 'ready', {k: v for k, v in result.items() if k != 'plan'})
+                draft = self.store.save_draft(ident, result['plan'])
+                if draft:
+                    self.store.update_run(ident, 'ready', {k: v for k, v in result.items() if k != 'plan'})
             else:
                 self.store.update_run(ident, result['status'], result)
         except Exception:

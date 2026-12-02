@@ -2,6 +2,7 @@ import {directCrossLayer,CARD_WIDTH,CARD_DEPTH} from './layout.ts';
 import type {Graph, Edge} from './types.ts';
 import type {Point, Board, ModuleGroup} from './layout.ts';
 import type {ElkNode, ElkExtendedEdge, ElkPoint, LayoutOptions} from 'elkjs/lib/elk-api';
+import {arrangePackages} from './package-layout.ts';
 
 export const edgeKey = (edge: Pick<Edge,'source'|'target'|'kind'>) => JSON.stringify([edge.source,edge.target,edge.kind]);
 export type PlaneLayout = {boards:Board[];positions:Map<string,Point>;routes:Map<string,Point[]>};
@@ -17,11 +18,11 @@ const options:LayoutOptions={
   'elk.layered.layering.strategy':'COFFMAN_GRAHAM','elk.layered.layering.coffmanGraham.layerBound':'4',
   'elk.layered.nodePlacement.strategy':'NETWORK_SIMPLEX',
 };
-export const LAYOUT_SIGNATURE=JSON.stringify({adapter:1,elk:'0.12.2',options,scale:SCALE,card:[CARD_WIDTH,CARD_DEPTH]});
+export const LAYOUT_SIGNATURE=JSON.stringify({adapter:2,elk:'0.12.2',options,scale:SCALE,card:[CARD_WIDTH,CARD_DEPTH]});
 
 /** ELK coordinates are local to their owning container. UML inheritance is
  * reversed only for placement (base above child), then restored for drawing. */
-export async function layoutWithElk(graph: Pick<Graph,'nodes'|'edges'>, engine: LayoutEngine):Promise<PlaneLayout> {
+export async function layoutWithElk(graph: Pick<Graph,'nodes'|'edges'>, engine: LayoutEngine, planarForce=true):Promise<PlaneLayout> {
   const boards:Board[]=[],positions=new Map<string,Point>(),routes=new Map<string,Point[]>();
   const sortedNodes=[...graph.nodes].sort((a,b)=>a.id.localeCompare(b.id));
   const sortedEdges=[...graph.edges].sort((a,b)=>edgeKey(a).localeCompare(edgeKey(b)));
@@ -34,7 +35,7 @@ export async function layoutWithElk(graph: Pick<Graph,'nodes'|'edges'>, engine: 
       layoutOptions:{'elk.portConstraints':'FIXED_SIDE'},ports:[]}]));
     const edges=sortedEdges.filter(e=>layers.get(e.source)===layer&&layers.get(e.target)===layer);
     const elkEdges:ElkExtendedEdge[]=edges.map((edge,i)=>{
-      const inheritance=edge.kind==='inherits';
+      const inheritance=edge.kind!=='references';
       const from=elkNodes.get(inheritance?edge.target:edge.source)!,to=elkNodes.get(inheritance?edge.source:edge.target)!;
       const source=`e${i}s`,target=`e${i}t`;
       from.ports!.push({id:source,width:0,height:0,layoutOptions:{'elk.port.side':inheritance?'SOUTH':'EAST'}});
@@ -77,12 +78,14 @@ export async function layoutWithElk(graph: Pick<Graph,'nodes'|'edges'>, engine: 
         }
         if(pending.size||path.length<2)throw new Error('自动布局返回了无法连接的关系路径。');
         const route=path.map(p=>point({x:p.x+offset.x,y:p.y+offset.y}));
-        if(original.kind==='inherits')route.reverse();
+        if(original.kind!=='references')route.reverse();
         routes.set(edgeKey(original),route);
       }
       for(const child of owner.children??[])readEdges(child);
     };readEdges(output);
-    boards.push({layer,ids:nodes.map(n=>n.id),x:0,y:0,z:0,width,depth,modules:groups});
+    const board={layer,ids:nodes.map(n=>n.id),x:0,y:0,z:0,width,depth,modules:groups};
+    if(planarForce)arrangePackages(board,positions,edges.map(edge=>({source:edge.source,target:edge.target,route:routes.get(edgeKey(edge))!})));
+    boards.push(board);
   }
   const maxDepth=Math.max(0,...boards.map(b=>b.depth));
   const gap=Math.min(24,Math.max(8.5,maxDepth*.28));

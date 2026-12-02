@@ -5,6 +5,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from .history_store import HistoryStore
 
 
 class ArchitectureStore:
@@ -27,6 +28,7 @@ class ArchitectureStore:
               layer_id TEXT NOT NULL, reason TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(plan_id,module_id),
               FOREIGN KEY(plan_id,layer_id) REFERENCES layers(plan_id,id));
             ''')
+            HistoryStore.create_schema(db)
             db.execute("UPDATE runs SET status='interrupted', progress=? WHERE status='running'",
                        (json.dumps({'stage': '服务已重启，请手动重新分析。'}, ensure_ascii=False),))
 
@@ -48,6 +50,9 @@ class ArchitectureStore:
                        (snapshot.input_id, snapshot.repository, snapshot.scope, snapshot.commit, snapshot.fingerprint))
             db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?)',
                        (ident, snapshot.input_id, model, 'running', json.dumps({'stage': '准备分析'}), time.time()))
+            if hasattr(snapshot, 'manifest'):
+                db.execute('INSERT INTO history_runs VALUES (?,?,?)',
+                           (ident, snapshot.project, json.dumps(snapshot.manifest, ensure_ascii=False)))
         return self.get_run(ident)
 
     def update_run(self, ident, status, progress):
@@ -79,7 +84,16 @@ class ArchitectureStore:
             run = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
             if run is None or run['status'] != 'running':
                 raise ValueError('任务已结束，不能保存新草稿。')
+            history = db.execute('SELECT h.project,h.manifest,p.active FROM history_runs h '
+                                 'JOIN history_projects p ON p.id=h.project WHERE h.id=?', (run_id,)).fetchone()
+            if history and history['active'] != json.loads(history['manifest'])['base']:
+                progress = json.dumps({'stage': '分析期间分层基准已变化，请重新分析。'}, ensure_ascii=False)
+                db.execute("UPDATE runs SET status='interrupted',progress=? WHERE id=?", (progress, run_id))
+                return None
             db.execute("UPDATE plans SET status='superseded' WHERE input_id=? AND status='draft'", (run['input_id'],))
+            if history:
+                db.execute("UPDATE plans SET status='superseded' WHERE status='draft' "
+                           "AND run_id IN (SELECT id FROM history_runs WHERE project=?)", (history['project'],))
             db.execute('INSERT INTO plans VALUES (?,?,?,?,?,?)',
                        (ident, run_id, run['input_id'], 'draft', json.dumps(payload, ensure_ascii=False), time.time()))
             for layer in payload['layers']:
@@ -99,12 +113,26 @@ class ArchitectureStore:
         result['run'] = self.get_run(row['id']) if row else None
         return result
 
+    def has_applied_snapshot(self, repository, scope, sha):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM projects p JOIN plans a ON a.input_id=p.id "
+                              "WHERE p.repository=? AND p.scope=? AND p.commit_sha=? AND a.status='applied' LIMIT 1",
+                              (repository, scope, sha)).fetchone() is not None
+
     def get_plan(self, ident, input_id):
         with self.connect() as db:
             result = self._plan(db.execute('SELECT * FROM plans WHERE id=? AND input_id=?', (ident, input_id)).fetchone())
             if result is None:
                 raise ValueError('方案不属于当前项目快照。')
             return result
+
+    def get_history_plan(self, ident, project):
+        with self.connect() as db:
+            row = db.execute('SELECT p.* FROM plans p JOIN history_runs h ON p.run_id=h.id '
+                             'WHERE p.id=? AND h.project=?', (ident, project)).fetchone()
+            if row is None:
+                raise ValueError('方案不属于当前项目。')
+            return self._plan(row)
 
     def apply(self, ident, input_id):
         with self.connect() as db:
