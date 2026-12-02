@@ -1,0 +1,149 @@
+"""Immutable Git snapshot and bounded, read-only tools for architecture analysis."""
+import ast
+import hashlib
+import io
+import json
+import tokenize
+from pathlib import PurePosixPath
+
+from .analyzer import analyze, module_name, expression
+from .repository import EXCLUDED
+
+CONTEXT_FILES = {'readme', 'readme.md', 'readme.rst', 'pyproject.toml', 'setup.cfg'}
+
+
+class Snapshot:
+    @classmethod
+    def from_repository(cls, repo, revision='HEAD'):
+        sha = repo.resolve(revision)
+        selected = []
+        for entry in repo.git('ls-tree', '-r', '-z', sha).split(b'\0'):
+            if not entry:
+                continue
+            metadata, raw_path = entry.split(b'\t', 1)
+            mode, kind, oid = metadata.split()
+            path = raw_path.decode('utf-8', errors='strict')
+            source = path.endswith('.py') and (not repo.scope or path.startswith(repo.scope + '/'))
+            context = '/' not in path and path.lower() in CONTEXT_FILES
+            if kind == b'blob' and mode != b'120000' and (source or context) and not any(p in EXCLUDED for p in PurePosixPath(path).parts):
+                selected.append((path, oid, source))
+        if sum(source for _, _, source in selected) > 1500:
+            raise ValueError('最多分析 1500 个 Python 文件，请缩小源码目录。')
+        requests = b'\n'.join(oid for _, oid, _ in selected) + (b'\n' if selected else b'')
+        sizes = repo.git('cat-file', '--batch-check=%(objectsize)', input=requests).splitlines() if selected else []
+        if any(int(s) > 2_000_000 for s in sizes) or sum(map(int, sizes)) > 25_000_000:
+            raise ValueError('源码超过大小限制：单文件 2 MB、总计 25 MB。')
+        stream = io.BytesIO(repo.git('cat-file', '--batch', input=requests) if selected else b'')
+        sources, context = {}, {}
+        for path, _, source in selected:
+            size = int(stream.readline().split()[2])
+            content = stream.read(size); stream.read(1)
+            try:
+                encoding = tokenize.detect_encoding(io.BytesIO(content).readline)[0] if source else 'utf-8-sig'
+                decoded = content.decode(encoding)
+            except (UnicodeError, SyntaxError, LookupError) as exc:
+                if source:
+                    raise ValueError(f'{path} 无法解码，无法生成完整架构方案。') from exc
+                continue
+            (sources if source else context)[path] = decoded
+        return cls.from_sources(sources, repository=str(repo.root), scope=repo.scope, commit=sha, context=context)
+
+    @classmethod
+    def from_sources(cls, sources, repository='test-project', scope='', commit='test', context=None):
+        self = cls()
+        self.repository, self.scope, self.commit = repository, scope, commit
+        self.sources = dict(sorted(sources.items()))
+        self.files = {**(context or {}), **self.sources}
+        self.graph = analyze(self.sources)
+        self.graph.update(repository=repository, scope=scope, commit=commit, analysisMs=0)
+        blocking = [d for d in self.graph['diagnostics'] if d['kind'] in ('syntax', 'encoding')]
+        if blocking:
+            raise ValueError('源码无法完整解析：' + '; '.join(f"{d['path']}:{d['line']}" for d in blocking))
+        if not self.sources:
+            raise ValueError('当前源码目录没有可分析的 Python 模块。')
+        self.modules, self.symbols = {}, {}
+        for path, source in self.sources.items():
+            tree = ast.parse(source)
+            module = module_name(path)
+            if module in self.modules:
+                raise ValueError(f'重复模块标识：{module}，请缩小源码范围。')
+            info = {'id': module, 'path': path, 'line_count': max(1, len(source.splitlines())),
+                    'docstring': (ast.get_docstring(tree) or '')[:1200], 'classes': [], 'functions': [],
+                    'imports': [expression(n)[:500] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]}
+
+            def collect(body, prefix=''):
+                for node in body:
+                    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        ident = '.'.join(filter(None, [module, prefix + node.name]))
+                        symbol = {'id': ident, 'name': node.name, 'path': path, 'start_line': node.lineno,
+                                  'end_line': node.end_lineno, 'docstring': (ast.get_docstring(node) or '')[:500]}
+                        if isinstance(node, ast.ClassDef):
+                            symbol['bases'] = [expression(base) for base in node.bases]
+                            symbol['methods'] = [{'name': n.name, 'signature': expression(n.args)[:500], 'line': n.lineno}
+                                                 for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                            info['classes'].append(symbol)
+                            collect(node.body, prefix + node.name + '.')
+                        else:
+                            symbol['signature'] = f'{node.name}({expression(node.args)})'[:800]
+                            if not prefix:
+                                info['functions'].append(symbol)
+                        self.symbols[ident] = symbol
+                    elif isinstance(node, (ast.If, ast.Try)):
+                        collect(node.body, prefix); collect(node.orelse, prefix)
+            collect(tree.body)
+            self.modules[module] = info
+        digest = hashlib.sha256(json.dumps(self.files, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        self.fingerprint = digest
+        self.input_id = hashlib.sha256(json.dumps([repository, scope, commit, digest, 'architecture-v1']).encode()).hexdigest()
+        return self
+
+    def summary(self):
+        return {'commit': self.commit, 'module_ids': list(self.modules), 'modules': list(self.modules.values()),
+                'relationships': [{k: edge[k] for k in ('source', 'target', 'kind')} for edge in self.graph['edges']],
+                'diagnostics': self.graph['diagnostics'],
+                'context_files': [p for p in self.files if p not in self.sources]}
+
+    def _read(self, path, start, end):
+        if not isinstance(path, str) or path not in self.files:
+            raise ValueError('只允许读取本次提交中已索引的项目文本文件。')
+        lines = self.files[path].splitlines() or ['']
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end or start > len(lines):
+            raise ValueError('行号必须为文件内的正整数范围。')
+        stop = min(end, start + 119, len(lines))
+        content = '\n'.join(lines[start-1:stop]) + '\n'
+        return {'path': path, 'start_line': start, 'end_line': stop, 'total_lines': len(lines),
+                'content': content[:12000], 'truncated': stop < end or len(content) > 12000}
+
+    def call_tool(self, name, args):
+        if not isinstance(args, dict):
+            raise ValueError('工具参数必须是对象。')
+        if name == 'get_module_details':
+            ident = args.get('module_id')
+            if not isinstance(ident, str) or ident not in self.modules:
+                raise ValueError('模块 ID 不存在。')
+            return self.modules[ident]
+        if name == 'read_file':
+            return self._read(args.get('path'), args.get('start_line', 1), args.get('end_line', 120))
+        if name == 'read_symbols':
+            ids = args.get('symbol_ids')
+            if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or any(not isinstance(i, str) or i not in self.symbols for i in ids):
+                raise ValueError('一次读取 1–8 个已知符号。')
+            return [self._read(self.symbols[i]['path'], self.symbols[i]['start_line'], self.symbols[i]['end_line']) for i in ids]
+        if name == 'search_project':
+            query = args.get('query')
+            if not isinstance(query, str) or not query.strip() or len(query) > 200:
+                raise ValueError('搜索词须为 1–200 个字符。')
+            scope = args.get('path', '')
+            if not isinstance(scope, str) or (scope and scope not in self.files):
+                raise ValueError('搜索范围必须是已知文件。')
+            matches = []
+            for path, text in self.files.items():
+                if scope and path != scope:
+                    continue
+                for number, line in enumerate(text.splitlines(), 1):
+                    if query.casefold() in line.casefold():
+                        matches.append({'path': path, 'line': number, 'text': line[:500]})
+                        if len(matches) == 30:
+                            return {'matches': matches, 'truncated': True}
+            return {'matches': matches, 'truncated': False}
+        raise ValueError('未知工具。')

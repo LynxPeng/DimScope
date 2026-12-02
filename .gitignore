@@ -1,0 +1,14 @@
+.conda/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+samples/tinydb/
+samples/requests/
+artifacts/
+.superpowers/
+*.log
+.env
+.env.*
+!.env.example
+data/

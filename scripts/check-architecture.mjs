@@ -1,0 +1,47 @@
+// Use a separate database/server at 8766 so the user's drafts stay unconfirmed.
+import {chromium} from '@playwright/test';
+import {writeFile} from 'node:fs/promises';
+const browser=await chromium.launch({channel:'chrome',headless:true});
+const page=await browser.newPage({viewport:{width:1600,height:1000}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+let modelCalls=0;page.on('request',r=>{if(r.url().endsWith('/api/architecture/analyze'))modelCalls++;});
+const report={errors,modelCalls:0};
+const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+try{
+  await page.goto('http://127.0.0.1:8766');
+  await page.locator('#preview-architecture').waitFor();
+  await page.locator('#preview-architecture').click();
+  await page.screenshot({path:'artifacts/requests-architecture-preview.png',fullPage:true});
+  await page.locator('.source-evidence button').first().click();
+  await page.locator('#architecture-source[open]').waitFor();
+  report.sourceEvidence=await page.locator('#architecture-source pre').innerText();
+  report.sourceEvidence=report.sourceEvidence.length>50;
+  await page.locator('#architecture-source button').click();
+  await page.getByRole('button',{name:'应用方案',exact:true}).click();
+  await page.locator('#viewport[data-view="architecture"]').waitFor();await frame();
+  report.classes=await page.locator('#class-count').innerText();
+  report.edges=await page.locator('#edge-count').innerText();
+  report.layers=await page.locator('#layer-count').innerText();
+  report.layerOptions=await page.locator('#layer-select option').allTextContents();
+  const previousLayer=await page.locator('#layer-select').inputValue();
+  await page.locator('.architecture-layer[data-layer="8"]').click();
+  await page.locator('#architecture-preview[open]').waitFor();
+  report.classlessLayerDetails=await page.locator('.preview-module').count()>0 && await page.locator('#layer-select').inputValue()===previousLayer;
+  await page.getByRole('button',{name:'关闭架构预览'}).click();
+  await page.screenshot({path:'artifacts/requests-architecture-overview.png',fullPage:true});
+  const options=await page.locator('#layer-select option').evaluateAll(options=>options.slice(1).map(o=>({value:o.value,label:o.textContent})));
+  const largest=options.sort((a,b)=>Number(b.label.match(/(\d+) 个类/)[1])-Number(a.label.match(/(\d+) 个类/)[1]))[0];
+  await page.locator('#layer-select').selectOption(largest.value);await frame();
+  await page.screenshot({path:'artifacts/requests-architecture-layer.png',fullPage:true});
+  await page.locator('#search').fill('Response');await page.getByRole('button',{name:'Response',exact:true}).click();
+  await page.getByRole('button',{name:'聚焦此类',exact:true}).click();await frame();
+  await page.screenshot({path:'artifacts/requests-architecture-focus.png',fullPage:true});
+  report.focusWorks=await page.locator('#inspector h2').innerText()==='Response';
+  await page.reload();await page.locator('#viewport[data-view="architecture"]').waitFor();
+  report.reloadRestored=true;report.modelCalls=modelCalls;
+  await page.setViewportSize({width:760,height:900});await frame();
+  await page.screenshot({path:'artifacts/requests-architecture-narrow.png',fullPage:true});
+  await writeFile('artifacts/architecture-ui-check.json',JSON.stringify(report,null,2));
+  console.log(JSON.stringify(report,null,2));
+  if(errors.length||modelCalls||!report.sourceEvidence||!report.focusWorks||!report.classlessLayerDetails)process.exitCode=1;
+}finally{await browser.close();}
