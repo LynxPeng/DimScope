@@ -261,10 +261,15 @@ export class CityView {
     this.timer = window.setTimeout(() => { this.step(1); this.schedule(); }, this.speed);
   }
 
+  private setIcon(id: string, show: boolean): void {
+    const el = this.root.querySelector<SVGElement>('#' + id)!;
+    if (show) el.removeAttribute('hidden'); else el.setAttribute('hidden', '');
+  }
+
   private setPlaying(on: boolean): void {
     this.playing = on;
-    this.$('cv-icon-play').hidden = on;
-    this.$('cv-icon-pause').hidden = !on;
+    this.setIcon('cv-icon-play', !on);
+    this.setIcon('cv-icon-pause', on);
     this.schedule();
   }
 
@@ -471,7 +476,9 @@ export class CityView {
       this.$<HTMLButtonElement>('cv-unpin').disabled = false;
       this.$('cv-ref-info').textContent = `基准：帧 ${this.idx + 1} · ${fmtDate(this.data!.commits[this.idx].date)} · ${this.data!.commits[this.idx].sha.slice(0, 8)}`;
       this.renderLegend();
-      this.toast(`已钉住基准帧 ${this.idx + 1}，拖动时间线查看 Δ`);
+      this.applyFrame(0);
+      this.setPlaying(true);
+      this.toast(`已钉住基准帧 ${this.refIdx + 1}，从第 1 帧回放对比 Δ`);
     };
     this.$('cv-unpin').onclick = () => {
       this.refIdx = null;
