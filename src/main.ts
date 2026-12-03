@@ -1,6 +1,8 @@
 import './style.css';
 import {draftKey,readEntries,writeEntry,displayNode,originalText,isCardText,isPlacement,editedLayout} from './diagram-editor';
 import type {CardText,Placement} from './diagram-editor';
+import {packageKey,packageLayout,isPackageEdit} from './diagram-editor';
+import type {PackageEdit} from './diagram-editor';
 import {editCard} from './card-editor';
 import { ClassScene } from './scene';
 import { ArchitecturePanel } from './architecture';
@@ -61,6 +63,7 @@ const forceModes=['planar','spatial'] as const;
 let layoutMode:LayoutMode='planar';
 let editing=false, draftId='', placementId='', storageWarning='';
 let baseGraph:Graph, baseLayout:LayoutResult;
+let packages=new Map<string,PackageEdit>();
 let texts=new Map<string,CardText>(), placements=new Map<string,Placement>();
 
 async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -168,14 +171,14 @@ function renderLayout(reset:boolean, result:LayoutResult){
   baseGraph=next;baseLayout=result;
   draftId=result.draftId;
   placementId=draftId+':'+result.placementKey;
-  texts=new Map();placements=new Map();storageWarning='';
-  try{texts=readEntries(draftId,isCardText);placements=readEntries(placementId,isPlacement);}
+  texts=new Map();placements=new Map();packages=new Map();storageWarning='';
+  try{texts=readEntries(draftId,isCardText);placements=readEntries(placementId,isPlacement);packages=readEntries(placementId+':packages',isPackageEdit);}
   catch{storageWarning='本地编辑草稿读取失败';}
   const visibleIds=new Set(next.nodes.map(n=>n.id));
   for(const id of texts.keys())if(!visibleIds.has(id))texts.delete(id);
   for(const id of placements.keys())if(!visibleIds.has(id))placements.delete(id);
   graph={...next,nodes:next.nodes.map(n=>displayNode(n,texts.get(n.id)))};
-  const layout=editedLayout(result.layout,next.edges,placements);
+  const layout=currentLayout();
   directionExceptions=inheritanceExceptions(next,layout);
   scene.setGraph(graph,new Map(),reset,layout);
   $('viewport').dataset.layoutKey=result.key;
@@ -189,7 +192,7 @@ function renderLayout(reset:boolean, result:LayoutResult){
 function finishLayout(next:Graph,result:LayoutResult){
   setBusy(false);
   const layoutStatus=storageWarning||result.warning||(result.source==='cache'?'已恢复固定布局':'布局已生成并缓存');
-  const hasDraft=hasStructure(result.structure)||texts.size>0||placements.size>0;
+  const hasDraft=hasStructure(result.structure)||packages.size>0||texts.size>0||placements.size>0;
   $('status').textContent=`已就绪 · ${next.stats.files} 个文件 · ${layoutStatus}${hasDraft?' · 已载入类图草稿':''}`;
 }
 async function toggleForceLayout(requested:typeof forceModes[number]){
@@ -236,15 +239,51 @@ function layerLabel(layer: number) {
   const name = graph?.architectureLayers?.find(item=>item.order===layer)?.name;
   return name && graph?.architectureId ? `L${layer} · ${name}` : name || `依赖层 L${layer}`;
 }
+function currentLayout(){
+  return packageLayout(editedLayout(baseLayout.layout,baseGraph.edges,placements),baseGraph.edges,packages);
+}
+function editPackage(id:string){
+  if(app.getAttribute('aria-busy')==='true')return;
+  const node=baseGraph.nodes.find(n=>n.id===id)!;
+  const key=packageKey(node.layer,node.module),context=baseLayout;
+  const cards=editedLayout(baseLayout.layout,baseGraph.edges,placements);
+  const group=cards.boards.find(b=>b.layer===node.layer)!.modules.find(g=>g.module===node.module)!;
+  const actual=currentLayout().boards.find(b=>b.layer===node.layer)!.modules.find(g=>g.module===node.module)!;
+  const dialog=$<HTMLDialogElement>('structure-dialog');
+  dialog.innerHTML=`<form class="card-form"><h2 id="structure-title">调整包布局</h2><p>${escapeHTML(node.module||'根模块')} · L${node.layer}</p>
+    ${(['x','z','width','depth'] as const).map((field,i)=>`<label>${['中心 X','中心 Z','宽度','深度'][i]}<input type="number" step="any" required name="${field}" value="${actual[field]}" ${i>1?'min="0.1"':''}></label>`).join('')}
+    <p>移动会带上包内的类。尺寸会自动容纳类框。</p><p role="alert" hidden></p><footer><button type="button" data-reset>恢复自动布局</button><button type="button" data-close>取消</button><button class="primary">应用</button></footer></form>`;
+  const form=dialog.querySelector('form')!;
+  function save(value:PackageEdit|null){
+    if(context!==baseLayout||app.getAttribute('aria-busy')==='true'){dialog.close();return;}
+    try{writeEntry(placementId+':packages',key,value,isPackageEdit);}
+    catch{const error=form.querySelector<HTMLElement>('[role=alert]')!;error.hidden=false;error.textContent='包布局保存失败';return;}
+    if(value)packages.set(key,value);else packages.delete(key);
+    const layout=currentLayout();
+    scene.setGraph(graph!,new Map(),false,layout);
+    directionExceptions=inheritanceExceptions(baseGraph,layout);
+    chooseRange(layerRange.value,false);inspect(id);
+    $('status').textContent=value?'包布局已保存':'已恢复包的自动布局';dialog.close();
+  }
+  form.onsubmit=e=>{e.preventDefault();const data=new FormData(form);
+    save({x:Number(data.get('x'))-group.x,z:Number(data.get('z'))-group.z,width:Number(data.get('width')),depth:Number(data.get('depth'))});
+  };
+  form.querySelector<HTMLButtonElement>('[data-close]')!.onclick=()=>dialog.close();
+  form.querySelector<HTMLButtonElement>('[data-reset]')!.onclick=()=>save(null);
+  dialog.showModal();
+}
 function savePlacement(id:string,value:Placement|null){
+  const node=baseGraph.nodes.find(n=>n.id===id)!;
+  const offset=packages.get(packageKey(node.layer,node.module));
+  if(value&&offset)value={x:value.x-offset.x,z:value.z-offset.z};
   try{
     writeEntry(placementId,id,value,isPlacement);
     if(value)placements.set(id,value);else placements.delete(id);
   }catch{
-    scene.applyPlacement(editedLayout(baseLayout.layout,baseGraph.edges,placements),id);
+    scene.applyPlacement(currentLayout(),id);
     $('status').textContent='位置保存失败，请检查浏览器本地存储';return;
   }
-  const layout=editedLayout(baseLayout.layout,baseGraph.edges,placements);
+  const layout=currentLayout();
   scene.applyPlacement(layout,id);
   directionExceptions=inheritanceExceptions(baseGraph,layout);
   chooseRange(layerRange.value,false);
@@ -317,11 +356,12 @@ function inspect(id: string) {
     const evidence=edge.evidence[0];
     return `<div class="relation"><button data-class="${escapeHTML(other)}">${escapeHTML(names.get(other))}</button><span>${label}</span><small>${evidence?`${escapeHTML(evidence.path)}:${evidence.line} · ${escapeHTML(evidence.reason)}`:'手动添加'}</small>${editing?`<button class="remove-link" data-unlink="${escapeHTML(edgeKey(edge))}">删除关系</button>`:''}</div>`;
   }).join('') : '<p class="muted">无已解析关系</p>';
-  $('inspector').innerHTML = `<div class="class-detail"><div class="class-module">${escapeHTML(node.module || (graph?.language === 'java' ? '默认包' : ''))}</div><h2>${escapeHTML(node.qualname)}</h2><code class="source-location">${isAdded?'手动添加的类':escapeHTML(node.path)+':'+node.line}</code><div class="class-badges"><span>${escapeHTML(layerLabel(node.layer))}</span>${isAdded||texts.has(id)||placements.has(id)?'<span title="此类含本地保存的编辑">类图草稿</span>':''}${node.declaration ? `<span>${escapeHTML(node.declaration)}</span>` : ''}${node.cycle.length ? '<span class="cycle-badge">循环依赖</span>' : ''}</div><button id="focus-class" class="primary">聚焦此类</button><button id="clear-class" class="quiet">取消选择</button>${editing?`<div class="editor-actions"><button id="edit-content" class="primary">编辑内容</button><button id="reset-position" ${placements.has(id)?'':'disabled'}>恢复自动位置</button><button id="reset-content" ${texts.has(id)?'':'disabled'}>${isAdded?'恢复初始内容':'恢复源码内容'}</button><button id="add-link" ${graph!.nodes.length<2?'disabled':''}>添加关系</button><button id="remove-class">删除类</button></div>`:''}${node.docstring ? `<p class="docstring">${escapeHTML(node.docstring.split('\n\n')[0])}</p>` : ''}${node.cycle.length ? `<p class="cycle-note">循环依赖组：${node.cycle.map(escapeHTML).join('、')}</p>` : ''}
+  $('inspector').innerHTML = `<div class="class-detail"><div class="class-module">${escapeHTML(node.module || (graph?.language === 'java' ? '默认包' : ''))}</div><h2>${escapeHTML(node.qualname)}</h2><code class="source-location">${isAdded?'手动添加的类':escapeHTML(node.path)+':'+node.line}</code><div class="class-badges"><span>${escapeHTML(layerLabel(node.layer))}</span>${isAdded||texts.has(id)||placements.has(id)?'<span title="此类含本地保存的编辑">类图草稿</span>':''}${node.declaration ? `<span>${escapeHTML(node.declaration)}</span>` : ''}${node.cycle.length ? '<span class="cycle-badge">循环依赖</span>' : ''}</div><button id="focus-class" class="primary">聚焦此类</button><button id="clear-class" class="quiet">取消选择</button>${editing?`<div class="editor-actions"><button id="edit-content" class="primary">编辑内容</button><button id="reset-position" ${placements.has(id)?'':'disabled'}>恢复自动位置</button><button id="reset-content" ${texts.has(id)?'':'disabled'}>${isAdded?'恢复初始内容':'恢复源码内容'}</button><button id="edit-package">调整包布局</button><button id="add-link" ${graph!.nodes.length<2?'disabled':''}>添加关系</button><button id="remove-class">删除类</button></div>`:''}${node.docstring ? `<p class="docstring">${escapeHTML(node.docstring.split('\n\n')[0])}</p>` : ''}${node.cycle.length ? `<p class="cycle-note">循环依赖组：${node.cycle.map(escapeHTML).join('、')}</p>` : ''}
     <h3>属性 <span>${node.attributes.length}</span></h3><div class="members">${node.attributes.map(a => `<div><code>${a.visibility ? escapeHTML(a.visibility) + ' ' : ''}${escapeHTML(a.name)}${a.type ? ': ' + escapeHTML(a.type) : ''}</code><small>${a.line?'L'+a.line:'草稿'}</small></div>`).join('') || '<p class="muted">无显式属性</p>'}</div>
     <h3>方法 <span>${node.methods.length}</span></h3><div class="members">${node.methods.map(m => `<div><code>${m.visibility ? escapeHTML(m.visibility) + ' ' : ''}${escapeHTML(m.signature)}</code><small>${m.line?'L'+m.line:'草稿'}</small></div>`).join('') || '<p class="muted">无显式方法</p>'}</div>
     <h3>依赖 / 基类 <span>${outgoing.length}</span></h3>${relation(outgoing, false)}<h3>被引用 / 子类 <span>${incoming.length}</span></h3>${relation(incoming, true)}</div>`;
   if(editing){
+    $('edit-package').onclick=()=>editPackage(id);
     $('add-link').onclick=()=>openStructureForm(false);
     $('remove-class').onclick=()=>{
       if(app.getAttribute('aria-busy')==='true')return;

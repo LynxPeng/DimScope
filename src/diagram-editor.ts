@@ -68,6 +68,43 @@ export function manualRoute(a:Point,b:Point):Point[] {
 }
 
 type Rect=Pick<ModuleGroup,'x'|'z'|'width'|'depth'>;
+export type PackageEdit=Rect; // x/z are offsets from the card-edited layout.
+export const packageKey=(layer:number,module:string)=>JSON.stringify([layer,module]);
+export function isPackageEdit(value:unknown):value is PackageEdit{
+  const box=value as Rect;
+  return isPlacement(value)&&Number.isFinite(box.width)&&box.width>0&&Number.isFinite(box.depth)&&box.depth>0;
+}
+export function packageLayout(base:PlaneLayout,edges:Edge[],edits:Map<string,PackageEdit>):PlaneLayout{
+  if(!edits.size)return base;
+  const positions=new Map(base.positions),routes=new Map(base.routes),moves=new Map<string,PackageEdit>();
+  const boards=base.boards.map(board=>{
+    if(!board.modules.some(g=>edits.has(packageKey(board.layer,g.module))))return board;
+    const modules=board.modules.map(group=>{
+      const edit=edits.get(packageKey(board.layer,group.module));
+      if(!edit)return group;
+      const x=group.x+edit.x,z=group.z+edit.z;
+      let width=edit.width,depth=edit.depth;
+      for(const id of group.ids){
+        const p=positions.get(id)!;
+        const card={...p,x:p.x+edit.x,z:p.z+edit.z};
+        positions.set(id,card);moves.set(id,edit);
+        width=Math.max(width,2*Math.abs(card.x-x)+CARD_WIDTH+.6);
+        depth=Math.max(depth,2*(z-card.z+CARD_DEPTH/2+1.2),2*(card.z-z+CARD_DEPTH/2+.3));
+      }
+      return {...group,x,z,width,depth};
+    });
+    return {...enclose(board,modules,.6,2.1),modules};
+  });
+  for(const e of edges){
+    const a=moves.get(e.source),b=moves.get(e.target);
+    if(!a?.x&&!a?.z&&!b?.x&&!b?.z)continue;
+    const key=edgeKey(e);
+    routes.set(key,a&&b&&a.x===b.x&&a.z===b.z
+      ?base.routes.get(key)!.map(p=>({...p,x:p.x+a.x,z:p.z+a.z}))
+      :manualRoute(positions.get(e.source)!,positions.get(e.target)!));
+  }
+  return {boards,positions,routes};
+}
 function enclose<T extends Rect>(box:T, items:Rect[], padding:number, header:number):T {
   let left=box.x-box.width/2,right=box.x+box.width/2,top=box.z-box.depth/2,bottom=box.z+box.depth/2;
   for(const p of items){

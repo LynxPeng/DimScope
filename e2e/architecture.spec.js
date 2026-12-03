@@ -366,6 +366,29 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
+test('package editor persists a translation and resize and restores its original box',async({page})=>{
+  await fixture(page);await page.goto('/');
+  const open=async()=>{
+    await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+    await page.locator('#search').fill('JSONStorage');
+    await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+    await page.getByRole('button',{name:'调整包布局'}).click();
+  };
+  await open();
+  const d=page.getByRole('dialog'),x=d.getByLabel('中心 X'),w=d.getByLabel('宽度');
+  const original=Number(await x.inputValue()),width=Number(await w.inputValue());
+  await x.fill(String(original+5));await w.fill(String(width+6));
+  await d.getByRole('button',{name:'应用',exact:true}).click();
+  await expect(page.locator('#status')).toHaveText('包布局已保存');
+  await page.reload();await open();
+  expect(Number(await x.inputValue())).toBeCloseTo(original+5);
+  expect(Number(await w.inputValue())).toBeCloseTo(width+6);
+  await d.getByRole('button',{name:'恢复自动布局'}).click();
+  await page.getByRole('button',{name:'调整包布局'}).click();
+  expect(Number(await x.inputValue())).toBeCloseTo(original);
+  expect(Number(await w.inputValue())).toBeCloseTo(width);
+});
+
 test('structure editor persists classes and relations and restores parsed structure',async({page})=>{
   await fixture(page);await page.goto('/');
   const button=name=>page.getByRole('button',{name,exact:true});
