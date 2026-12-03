@@ -366,6 +366,29 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
+test('selects and drags a package directly on the canvas',async({page})=>{
+  await fixture(page);await page.goto('/');
+  await page.locator('#edit-diagram').click();await page.locator('#front').click();
+  const box=await page.locator('#viewport canvas').boundingBox();
+  let hit;
+  for(const y of [.1,.9,.15,.85,.05,.95,.42,.3,.6,.5,.7,.2,.8]){
+    for(const x of [.5,.42,.58,.35,.65,.25,.75,.15,.85,.05,.95]){
+      const p={x:box.x+box.width*x,y:box.y+box.height*y};
+      await page.mouse.click(p.x,p.y);
+      if(await page.locator('#clear-package').count()){hit=p;break;}
+    }
+    if(hit)break;
+  }
+  expect(hit).toBeTruthy();
+  const name=await page.locator('#inspector h2').innerText();
+  await page.mouse.move(hit.x,hit.y);await page.mouse.down();
+  await page.mouse.move(hit.x+48,hit.y+24,{steps:6});await page.mouse.up();
+  await expect(page.locator('#status')).toHaveText('包位置已保存');
+  await expect(page.locator('#inspector h2')).toHaveText(name);
+  const offsets=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.endsWith(':packages')))));
+  expect(Math.hypot(offsets[0][1].x,offsets[0][1].z)).toBeGreaterThan(0);
+});
+
 test('package editor persists a translation and resize and restores its original box',async({page})=>{
   await fixture(page);await page.goto('/');
   const open=async()=>{

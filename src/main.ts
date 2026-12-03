@@ -242,6 +242,32 @@ function layerLabel(layer: number) {
 function currentLayout(){
   return packageLayout(editedLayout(baseLayout.layout,baseGraph.edges,placements),baseGraph.edges,packages);
 }
+let selectedPackage='';
+function inspectPackage(id:string,delta?:Placement){
+  const node=baseGraph.nodes.find(n=>n.id===id);if(!node)return;
+  if(delta){
+    const key=packageKey(node.layer,node.module);
+    const box=scenePackage(node.layer,node.module);
+    const prior=packages.get(key);
+    const value={x:(prior?.x??0)+delta.x,z:(prior?.z??0)+delta.z,width:prior?.width??box.width,depth:prior?.depth??box.depth};
+    try{writeEntry(placementId+':packages',key,value,isPackageEdit);}
+    catch{$('status').textContent='包位置保存失败';return;}
+    packages.set(key,value);
+    const layout=currentLayout();scene.setGraph(graph!,new Map(),false,layout,false);
+    directionExceptions=inheritanceExceptions(baseGraph,layout);chooseRange(layerRange.value,false);
+    $('status').textContent='包位置已保存';
+  }
+  selected='';selectedPackage=id;scene.select('');scene.highlightPackage(id);
+  $('search-results').hidden=true;
+  const box=scenePackage(node.layer,node.module);
+  $('inspector').innerHTML=`<div class="class-detail"><div class="class-module">${graph?.language==='java'?'包':'模块'} · ${escapeHTML(layerLabel(node.layer))}</div><h2>${escapeHTML(node.module||'根模块')}</h2><p>${box.ids.length} 个类</p>
+    ${editing?'<button id="package-settings">调整包布局</button>':''}<button id="clear-package">取消选择</button></div>`;
+  if(editing)$('package-settings').onclick=()=>editPackage(id);
+  $('clear-package').onclick=renderDefaultInspector;
+}
+function scenePackage(layer:number,module:string){
+  return currentLayout().boards.find(b=>b.layer===layer)!.modules.find(g=>g.module===module)!;
+}
 function editPackage(id:string){
   if(app.getAttribute('aria-busy')==='true')return;
   const node=baseGraph.nodes.find(n=>n.id===id)!;
@@ -262,7 +288,7 @@ function editPackage(id:string){
     const layout=currentLayout();
     scene.setGraph(graph!,new Map(),false,layout);
     directionExceptions=inheritanceExceptions(baseGraph,layout);
-    chooseRange(layerRange.value,false);inspect(id);
+    chooseRange(layerRange.value,false);if(selectedPackage)inspectPackage(id);else inspect(id);
     $('status').textContent=value?'包布局已保存':'已恢复包的自动布局';dialog.close();
   }
   form.onsubmit=e=>{e.preventDefault();const data=new FormData(form);
@@ -336,6 +362,7 @@ function openStructureForm(addingClass:boolean){
   });
 }
 function renderDefaultInspector() {
+  selectedPackage='';
   const unit = graph?.language === 'java' ? '包' : '模块';
   $('inspector').innerHTML = `<div class="inspector-empty"><span>◇</span><h3>${editing?'选择要编辑的类':'从一个类开始'}</h3><p>${editing?'拖动类框调整位置。选中类后可编辑类名、属性和方法。':'点击类卡片或搜索类名，查看完整成员及源码证据。'}</p><div class="height-note">${graph?.architectureId ? "高度表达架构职责" : `高度表达${unit}依赖`}<br>同${unit}的类在同一平面</div><p>选择单层可像二维 UML 一样阅读。</p></div><div class="module-list"><h3>项目${unit}</h3>${[...new Set(graph?.nodes.map(n => n.module))].map(m => `<button data-module="${escapeHTML(m)}"><span>${escapeHTML(m || (unit === '包' ? '默认包' : '根模块'))}</span><b>${graph!.nodes.filter(n => n.module === m).length}</b></button>`).join('')}</div>`;
   $('inspector').querySelectorAll<HTMLButtonElement>('[data-module]').forEach(b => b.onclick = () => {$<HTMLInputElement>('search').value = b.dataset.module!; updateFilter();});
@@ -345,7 +372,7 @@ function inspect(id: string) {
   const node = graph?.nodes.find(n => n.id === id); if (!node) return;
   const range=layerRange.value;
   if (range && (node.layer<range[0]||node.layer>range[1])) chooseLayer(node.layer);
-  selected = id; scene.select(id); $('search-results').hidden = true;
+  selectedPackage='';selected = id; scene.select(id); $('search-results').hidden = true;
   const outgoing = graph!.edges.filter(e => e.source === id), incoming = graph!.edges.filter(e => e.target === id);
   const isAdded=baseLayout.structure.added.some(n=>n.id===id);
   const names=new Map(graph!.nodes.map(n=>[n.id,n.name]));
@@ -397,12 +424,14 @@ function restoreOverview() {
   chooseLayer(null,false);scene.fit();
 }
 function doubleClickLayer(layer:number|null){
-  if(selected){selected='';renderDefaultInspector();}
+  if(selected||selectedPackage){selected='';renderDefaultInspector();}
   if(layer===null)restoreOverview();
   else chooseLayer(layer);
 }
 function chooseRange(range:LayerSelection,fit=true){
   scene.setLayerRange(range,fit);
+  const packageNode=selectedPackage&&graph?.nodes.find(n=>n.id===selectedPackage);
+  if(packageNode&&range&&(packageNode.layer<range[0]||packageNode.layer>range[1]))renderDefaultInspector();
   if(selected&&range){const node=graph?.nodes.find(n=>n.id===selected);if(node&&(node.layer<range[0]||node.layer>range[1])){selected='';renderDefaultInspector();updateFilter();}}
   const nodes=graph?.nodes.filter(n=>!range||(n.layer>=range[0]&&n.layer<=range[1]))??[];
   const layers=new Set(nodes.map(n=>n.layer));
@@ -422,7 +451,7 @@ function updateFilter() {
 
 async function start() {
   try {
-    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;},savePlacement);
+    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;},savePlacement,inspectPackage);
     layerRange = new LayerRange($('layer-range'),chooseRange);
     history = new HistoryPanel($('commit-history'), commit => void openRevision(commit),
       (id, offset, refresh) => api<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));
@@ -454,8 +483,8 @@ async function start() {
       editing=!editing;scene.setEditing(editing);$('structure-tools').hidden=!editing;
       $('edit-diagram').setAttribute('aria-pressed',String(editing));
       $('edit-diagram').textContent=editing?'退出编辑':'编辑类图';
-      $('gesture-hint').textContent=editing?'拖动类框移动 · 拖动空白旋转 · 草稿保存在此浏览器':'拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情';
-      if(selected)inspect(selected);else renderDefaultInspector();
+      $('gesture-hint').textContent=editing?'拖动类框或包移动 · 拖动包外空白旋转 · 草稿保存在此浏览器':'拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情';
+      if(selectedPackage)inspectPackage(selectedPackage);else if(selected)inspect(selected);else renderDefaultInspector();
     };
     $('fit').onclick = restoreOverview;
     $('front').onclick = () => {

@@ -5,7 +5,7 @@ import {CARD_WIDTH, CARD_DEPTH} from './layout';
 import {manualRoute} from './diagram-editor';
 import {CardDrag} from './card-drag';
 import type {Placement} from './diagram-editor';
-import type {Board,Point} from './layout';
+import type {Board,Point,ModuleGroup} from './layout';
 import {edgeKey} from './elk-layout';
 import type {PlaneLayout} from './elk-layout';
 import {displayRoute} from './layout-display';
@@ -25,6 +25,8 @@ export class ClassScene {
   private content = new THREE.Group();
   private sprites = new Map<string, THREE.Sprite | THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
   private edgeObjects:VisualEdge[]=[];
+  private movingPackage?:ModuleGroup;
+  private members=new Set<string>();
   private incident:VisualEdge[]=[];
   private drag:CardDrag;
   private positions = new Map<string, THREE.Vector3>();
@@ -56,7 +58,7 @@ export class ClassScene {
   private fpsStart = performance.now();
   private frames = 0;
 
-  constructor(private host: HTMLElement, private onSelect: (id: string) => void, private onLayerDoubleClick: (layer: number | null) => void, private onMetrics: (fps: number, calls: number) => void, onMove:(id:string,p:Placement)=>void) {
+  constructor(private host: HTMLElement, private onSelect: (id: string) => void, private onLayerDoubleClick: (layer: number | null) => void, private onMetrics: (fps: number, calls: number) => void, onMove:(id:string,p:Placement)=>void,private onPackage:(id:string,delta?:Placement)=>void) {
     this.renderer = new THREE.WebGLRenderer({antialias: true, alpha: false});
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setClearColor('#eaf0f6');
@@ -108,7 +110,8 @@ export class ClassScene {
       this.primaryClicks=Math.min(2,this.primaryClicks+1);
       const ray=this.rayAt(this.canvasPointer(e));
       const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
-      if (hit) this.onSelect(hit.object.userData.id);
+      const box=this.hitPackage(ray,hit?.distance);
+      if(box)this.onPackage(box.block.ids[0]);else if(hit)this.onSelect(hit.object.userData.id);
     });
     this.renderer.domElement.addEventListener('dblclick', e => {
       // OrbitControls captures the pointer, so a native double-click may include a drag.
@@ -120,6 +123,14 @@ export class ClassScene {
     });
     this.drag=new CardDrag(this.renderer.domElement,this.camera,e=>this.rayAt(this.canvasPointer(e)),ray=>{
       const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
+      const box=this.hitPackage(ray,hit?.distance);
+      if(box){
+        const {block,center}=box;
+        this.movingPackage=block;this.members=new Set(block.ids);
+        this.incident=this.edgeObjects.filter(e=>this.members.has(e.source)||this.members.has(e.target));
+        this.onPackage(block.ids[0]);
+        return {id:block.ids[0],center};
+      }
       if(!hit)return;
       const id=String(hit.object.userData.id);
       this.incident=this.edgeObjects.filter(edge=>edge.source===id||edge.target===id);
@@ -128,17 +139,63 @@ export class ClassScene {
       this.primaryClicks=0;this.down=null;this.leaveHover();this.controls.enabled=!locked;
       this.host.dataset.dragging=String(locked);
     },(id,p)=>{
+      if(this.movingPackage){this.previewPackage(this.movingPackage,p);return;}
       const point={...this.layout!.positions.get(id)!,...p},sprite=this.sprites.get(id)!;
       sprite.position.set(p.x,sprite.position.y,p.z);
       const at=(key:string)=>key===id?point:this.layout!.positions.get(key)!;
       for(const edge of this.incident)this.edgeGeometry(edge,manualRoute(at(edge.source),at(edge.target)));
     },(id,p,cancelled)=>{
+      const block=this.movingPackage;
+      if(block){
+        if(p)this.previewPackage(block,block);
+        this.movingPackage=undefined;this.members.clear();this.incident=[];
+        if(!cancelled&&p)this.onPackage(id,{x:p.x-block.x,z:p.z-block.z});
+        return;
+      }
       this.incident=[];
       if(cancelled){if(p)this.applyPlacement(this.layout!,id);return;}
       if(p)onMove(id,p);
       this.onSelect(id);
     });
     this.animate();
+  }
+
+  private hitPackage(ray:THREE.Raycaster,cardDistance=Infinity){
+    let nearest=cardDistance,best:{block:ModuleGroup;center:THREE.Vector3}|undefined;
+    const point=new THREE.Vector3();
+    for(const board of this.boards)if(this.includesLayer(board.layer)){
+      for(const block of board.modules){
+        const y=block.y??board.y;
+        if(!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-y),point))continue;
+        if(Math.abs(point.x-block.x)>block.width/2||Math.abs(point.z-block.z)>block.depth/2)continue;
+        const d=ray.ray.origin.distanceTo(point);
+        if(d+.12<nearest){nearest=d;best={block,center:new THREE.Vector3(block.x,y,block.z)};}
+      }
+    }
+    return best;
+  }
+  private previewPackage(block:ModuleGroup,p:Placement){
+    const dx=p.x-block.x,dz=p.z-block.z;
+    const layer=this.sprites.get(block.ids[0])!.userData.layer;
+    for(const obj of this.boardObjects.get(layer)!.children)if(obj.userData.packageId===block.ids[0]){
+      obj.position.x=obj.userData.homeX+dx;obj.position.z=obj.userData.homeZ+dz;
+    }
+    for(const id of block.ids){
+      const home=this.positions.get(id)!,sprite=this.sprites.get(id)!;
+      sprite.position.set(home.x+dx,home.y,home.z+dz);
+    }
+    const at=(id:string)=>{const home=this.layout!.positions.get(id)!;
+      return this.members.has(id)?{...home,x:home.x+dx,z:home.z+dz}:home;};
+    for(const e of this.incident){
+      if(this.members.has(e.source)&&this.members.has(e.target))e.object.position.set(dx,0,dz);
+      else this.edgeGeometry(e,dx||dz?manualRoute(at(e.source),at(e.target)):this.layout!.routes.get(edgeKey(e))!);
+    }
+  }
+  highlightPackage(id:string){
+    for(const board of this.boardObjects.values())for(const obj of board.children){
+      if(obj instanceof THREE.LineLoop&&obj.userData.packageId!==undefined)
+        obj.material.color.set(obj.userData.packageId===id?'#fa790d':obj.userData.normalColor);
+    }
   }
 
   private animate = () => {
@@ -177,7 +234,7 @@ export class ClassScene {
     geometries.forEach(g => g.dispose());
   }
 
-  setGraph(graph: Graph, changes: Map<string, string>, reset: boolean, layout: PlaneLayout) {
+  setGraph(graph: Graph, changes: Map<string, string>, reset: boolean, layout: PlaneLayout,fitView=true) {
     this.drag.cancel();this.clear();
     this.graph = graph; this.changes = changes;
     if (reset) {this.selected = ''; this.activeRange = null;}
@@ -210,7 +267,7 @@ export class ClassScene {
       this.content.add(group);this.edgeObjects.push(visual);
     }
     this.applyFilter();
-    if (reset || this.activeRange !== null) this.fit(this.isSinglePlane()&&!this.spatial);
+    if (fitView&&(reset || this.activeRange !== null)) this.fit(this.isSinglePlane()&&!this.spatial);
   }
 
   private edgeGeometry(edge:VisualEdge,route:Point[]){
@@ -280,6 +337,7 @@ export class ClassScene {
     header.rotation.x=-Math.PI/2;header.position.set(x,y+.025,z-depth/2+1.05);group.add(header);
     const modules = [...new Set(this.graph!.nodes.map(n=>n.module))].sort();
     for (const block of board.modules) {
+      const start=group.children.length;
       const color=COLORS[modules.indexOf(block.module)%COLORS.length];
       const blockY=block.y??y;
       const left=block.x-block.width/2, right=block.x+block.width/2;
@@ -298,6 +356,9 @@ export class ClassScene {
       const texture=new THREE.CanvasTexture(labelCanvas);texture.colorSpace=THREE.SRGBColorSpace;
       const title=new THREE.Mesh(new THREE.PlaneGeometry(block.width-.6,.8),new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false}));
       title.rotation.x=-Math.PI/2;title.position.set(block.x,blockY+.03,top+.65);group.add(title);
+      for(const obj of group.children.slice(start)){
+        Object.assign(obj.userData,{packageId:block.ids[0],homeX:obj.position.x,homeZ:obj.position.z,normalColor:color});
+      }
     }
     const label=this.label(this.graph?.pendingLayer === layer ? '?' : `L${layer}`, '#3e6988');label.position.set(x-width/2-.8,y+.1,z+depth/2);label.scale.set(1.4,.7,1);group.add(label);
     group.traverse(object=>{
@@ -422,7 +483,7 @@ export class ClassScene {
     this.host.dataset.orientation = horizontal ? 'horizontal' : 'upright';
   }
 
-  select(id: string) {this.selected = id; this.applyFilter();}
+  select(id: string) {this.highlightPackage('');this.selected = id; this.applyFilter();}
   filter(query: string, neighbors: boolean, inheritance: boolean, references: boolean) {
     this.query = query.toLowerCase(); this.onlyNeighbors = neighbors; this.showInheritance = inheritance; this.showReferences = references;
     this.applyFilter();
