@@ -366,6 +366,54 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
+test('diagram editor saves member edits and a dragged card across reloads',async({page})=>{
+  await fixture(page);
+  await page.goto('/');
+  await expect(page.locator('#status')).toContainText('已就绪');
+  await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+  await page.locator('#search').fill('JSONStorage');
+  await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+  await page.getByRole('button',{name:'编辑内容'}).click();
+  const dialog=page.getByRole('dialog',{name:'编辑类框'});
+  await dialog.getByLabel('类名',{exact:true}).fill('EditedStorage');
+  const rows=dialog.locator('[data-members="methods"] .member-row');
+  const original=await rows.locator('input').evaluateAll(inputs=>inputs.map(i=>i.value));
+  await dialog.getByRole('button',{name:'添加属性'}).click();
+  await dialog.getByRole('textbox',{name:'属性名称与类型'}).last().fill('endpoint: str');
+  await rows.nth(1).locator('[draggable]').dragTo(rows.first());
+  await expect(rows.first().locator('input')).toHaveValue(original[1]);
+  await dialog.getByRole('button',{name:'保存内容'}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await page.getByRole('button',{name:'聚焦此类'}).click();
+  const canvas=page.locator('#viewport canvas'),box=await canvas.boundingBox();
+  const x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();
+  await page.mouse.move(x+64,y+26,{steps:5});await page.mouse.up();
+  await expect(page.locator('#status')).toContainText('位置已保存');
+  await page.reload();await expect(page.locator('#status')).toContainText('已就绪');
+  await page.locator('#search').fill('EditedStorage');
+  await page.getByRole('button',{name:'EditedStorage',exact:true}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await expect(page.locator('#inspector')).toContainText('endpoint: str');
+  await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+  await page.getByRole('button',{name:'编辑内容'}).click();
+  await expect(rows.first().locator('input')).toHaveValue(original[1]);
+  await dialog.getByLabel('类名',{exact:true}).fill('discard me');
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
+  await page.locator('#spatial-layout').click();
+  await expect(page.locator('#viewport')).toHaveAttribute('data-layout-mode','spatial');
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeDisabled();
+  await page.locator('#planar-layout').click();
+  await expect(page.locator('#viewport')).toHaveAttribute('data-layout-mode','planar');
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeEnabled();
+  await page.getByRole('button',{name:'恢复自动位置'}).click();
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeDisabled();
+  await page.getByRole('button',{name:'恢复源码内容'}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('JSONStorage');
+  await expect(page.locator('#inspector')).not.toContainText('endpoint: str');
+});
+
 test('initial commit renders with history collapsed, searches and focuses',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await fixture(page);await page.goto('/');

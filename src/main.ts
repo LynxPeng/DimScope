@@ -1,4 +1,7 @@
 import './style.css';
+import {draftKey,readEntries,writeEntry,displayNode,originalText,isCardText,isPlacement,editedLayout} from './diagram-editor';
+import type {CardText,Placement} from './diagram-editor';
+import {editCard} from './card-editor';
 import { ClassScene } from './scene';
 import { ArchitecturePanel } from './architecture';
 import { applyArchitecture } from './architecture-data';
@@ -28,11 +31,11 @@ app.innerHTML = `
       <div class="diagram-controls"><div id="layer-range"></div><span id="layer-hint">按模块依赖分层 · 同模块的类在同一平面</span></div>
       <div id="viewport"></div><div id="loading" role="status" hidden><span class="spinner"></span><strong>正在读取提交与类结构…</strong></div><div id="empty" hidden>当前源码范围内没有找到类。<br>可以调整源码目录。</div>
       <div id="search-results" hidden></div><div class="legend"><label><input type="checkbox" id="inheritance" checked><i class="inherit-line"></i>继承<span id="implements-legend" hidden><i></i> 接口实现</span></label><label><input type="checkbox" id="references" checked><i class="reference-line"></i>依赖引用</label><label><input type="checkbox" id="neighbors">仅看所选类及邻居</label><span id="height-legend">高度 = 模块依赖层次</span></div>
-      <div class="scene-bottom"><span>拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情</span><span id="metrics">WebGL 2</span></div>
+      <div class="scene-bottom"><span id="gesture-hint">拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情</span><span id="metrics">WebGL 2</span></div>
     </section>
-    <aside class="details panel"><div class="panel-title"><h2>类检查器</h2><span class="muted">结构 / 证据</span></div><div id="inspector"><div class="inspector-empty"><span>◇</span><h3>从一个类开始</h3><p>点击场景中的类卡片，或搜索类名。查看完整成员、依赖方向与源码位置。</p><div class="height-note">使用模块在上<br>↓<br>被依赖模块在下</div><p>同模块的类在同一层；循环依赖的模块也放在同层。</p></div></div></aside>
+    <aside class="details panel"><div class="panel-title"><h2>类检查器</h2><button id="edit-diagram" aria-pressed="false" disabled>编辑类图</button></div><div id="inspector"><div class="inspector-empty"><span>◇</span><h3>从一个类开始</h3><p>点击场景中的类卡片，或搜索类名。查看完整成员、依赖方向与源码位置。</p><div class="height-note">使用模块在上<br>↓<br>被依赖模块在下</div><p>同模块的类在同一层；循环依赖的模块也放在同层。</p></div></div></aside>
   </main><footer><span id="status" role="status">正在连接本地服务…</span><span id="changes">首次载入</span><button id="diagnostics-toggle">解析提示 <b id="diagnostic-count">0</b></button></footer>
-  <dialog id="diagnostics-dialog"><div class="panel-title"><h2>解析提示</h2><button id="close-diagnostics" aria-label="关闭解析提示">关闭</button></div><p>无法静态确定的目标不生成确定关系。外部基类也可能出现在这里。</p><div id="diagnostics-list"></div></dialog>`;
+  <dialog id="edit-card-dialog" aria-labelledby="edit-title"></dialog><dialog id="diagnostics-dialog"><div class="panel-title"><h2>解析提示</h2><button id="close-diagnostics" aria-label="关闭解析提示">关闭</button></div><p>无法静态确定的目标不生成确定关系。外部基类也可能出现在这里。</p><div id="diagnostics-list"></div></dialog>`;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const escapeHTML = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]!));
@@ -51,6 +54,9 @@ let pendingCommit: Commit | undefined;
 let openingProject = false;
 const forceModes=['planar','spatial'] as const;
 let layoutMode:LayoutMode='planar';
+let editing=false, draftId='', placementId='', storageWarning='';
+let baseGraph:Graph, baseLayout:LayoutResult;
+let texts=new Map<string,CardText>(), placements=new Map<string,Placement>();
 
 async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {...options, headers: {'Content-Type': 'application/json', ...options.headers}});
@@ -60,6 +66,8 @@ async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
 }
 function setBusy(busy: boolean) {
   $('loading').hidden = !busy; app.setAttribute('aria-busy', String(busy));
+  $<HTMLButtonElement>('edit-diagram').disabled=busy||!graph?.nodes.length;
+  scene?.setEditing(editing&&!busy);
   for(const mode of forceModes)$<HTMLButtonElement>(`${mode}-layout`).disabled=busy||!graph?.nodes.length;
 }
 function showError(error: unknown) {
@@ -137,8 +145,16 @@ async function openRevision(commit: Commit, expectedBaseline?: string) {
 
 type LayoutResult=Awaited<ReturnType<typeof getLayout>>;
 function renderLayout(next:Graph, reset:boolean, result:LayoutResult){
-  directionExceptions=inheritanceExceptions(next,result.layout);
-  scene.setGraph(next,new Map(),reset,result.layout);
+  baseGraph=next;baseLayout=result;
+  draftId=draftKey(repo!.path,repo!.scope,repo!.language??'python',next.commit);
+  placementId=draftId+':'+result.key;
+  texts=new Map();placements=new Map();storageWarning='';
+  try{texts=readEntries(draftId,isCardText);placements=readEntries(placementId,isPlacement);}
+  catch{storageWarning='本地编辑草稿读取失败';}
+  graph={...next,nodes:next.nodes.map(n=>displayNode(n,texts.get(n.id)))};
+  const layout=editedLayout(result.layout,next.edges,placements);
+  directionExceptions=inheritanceExceptions(next,layout);
+  scene.setGraph(graph,new Map(),reset,layout);
   $('viewport').dataset.layoutKey=result.key;
   $('viewport').dataset.layoutSource=result.source;
   $('viewport').dataset.layoutMode=layoutMode;
@@ -149,11 +165,13 @@ function renderLayout(next:Graph, reset:boolean, result:LayoutResult){
 }
 function finishLayout(next:Graph,result:LayoutResult){
   setBusy(false);
-  $('status').textContent=`已就绪 · ${next.stats.files} 个文件 · ${result.warning || (result.source === 'cache' ? '已恢复固定布局' : '布局已生成并缓存')}`;
+  const layoutStatus=storageWarning||result.warning||(result.source==='cache'?'已恢复固定布局':'布局已生成并缓存');
+  const hasDraft=texts.size>0||placements.size>0;
+  $('status').textContent=`已就绪 · ${next.stats.files} 个文件 · ${layoutStatus}${hasDraft?' · 已载入类图草稿':''}`;
 }
 async function toggleForceLayout(requested:typeof forceModes[number]){
   if(!repo||!graph?.nodes.length||app.getAttribute('aria-busy')==='true')return;
-  const next=graph,mode=layoutMode===requested?'elk':requested,projectTicket=generation,ticket=++layoutGeneration;
+  const next=baseGraph,mode=layoutMode===requested?'elk':requested,projectTicket=generation,ticket=++layoutGeneration;
   setBusy(true);$('error').hidden=true;
   $('status').textContent='正在恢复或计算布局…';
   try{
@@ -163,6 +181,7 @@ async function toggleForceLayout(requested:typeof forceModes[number]){
     renderLayout(next,false,result);
     const range=layerRange.value;
     chooseRange(range,false);
+    if(selected)inspect(selected);
     if(!range)scene.fit();
     finishLayout(next,result);
   }catch(error){if(ticket===layoutGeneration&&projectTicket===generation)showError(error);}
@@ -196,9 +215,36 @@ function layerLabel(layer: number) {
   const name = graph?.architectureLayers?.find(item=>item.order===layer)?.name;
   return name && graph?.architectureId ? `L${layer} · ${name}` : name || `依赖层 L${layer}`;
 }
+function savePlacement(id:string,value:Placement|null){
+  try{
+    writeEntry(placementId,id,value,isPlacement);
+    if(value)placements.set(id,value);else placements.delete(id);
+  }catch{
+    scene.applyPlacement(editedLayout(baseLayout.layout,baseGraph.edges,placements),id);
+    $('status').textContent='位置保存失败，请检查浏览器本地存储';return;
+  }
+  const layout=editedLayout(baseLayout.layout,baseGraph.edges,placements);
+  scene.applyPlacement(layout,id);
+  directionExceptions=inheritanceExceptions(baseGraph,layout);
+  chooseRange(layerRange.value,false);
+  $('status').textContent=value?'类框位置已保存':'已恢复自动位置';
+}
+
+function saveText(id:string,value:CardText|null){
+  const original=baseGraph.nodes.find(n=>n.id===id)!;
+  try{writeEntry(draftId,id,value,isCardText);}
+  catch{$('status').textContent='类框内容保存失败，请检查浏览器本地存储';return false;}
+  if(value)texts.set(id,value);else texts.delete(id);
+  const node=displayNode(original,value??undefined);
+  graph={...graph!,nodes:graph!.nodes.map(n=>n.id===id?node:n)};
+  scene.updateCard(graph,node);updateFilter();inspect(id);
+  $('status').textContent=value?'类框内容已保存':'已恢复源码内容';
+  return true;
+}
+
 function renderDefaultInspector() {
   const unit = graph?.language === 'java' ? '包' : '模块';
-  $('inspector').innerHTML = `<div class="inspector-empty"><span>◇</span><h3>从一个类开始</h3><p>点击类卡片或搜索类名，查看完整成员及源码证据。</p><div class="height-note">${graph?.architectureId ? "高度表达架构职责" : `高度表达${unit}依赖`}<br>同${unit}的类在同一平面</div><p>选择单层可像二维 UML 一样阅读。</p></div><div class="module-list"><h3>项目${unit}</h3>${[...new Set(graph?.nodes.map(n => n.module))].map(m => `<button data-module="${escapeHTML(m)}"><span>${escapeHTML(m || (unit === '包' ? '默认包' : '根模块'))}</span><b>${graph!.nodes.filter(n => n.module === m).length}</b></button>`).join('')}</div>`;
+  $('inspector').innerHTML = `<div class="inspector-empty"><span>◇</span><h3>${editing?'选择要编辑的类':'从一个类开始'}</h3><p>${editing?'拖动类框调整位置。选中类后可编辑类名、属性和方法。':'点击类卡片或搜索类名，查看完整成员及源码证据。'}</p><div class="height-note">${graph?.architectureId ? "高度表达架构职责" : `高度表达${unit}依赖`}<br>同${unit}的类在同一平面</div><p>选择单层可像二维 UML 一样阅读。</p></div><div class="module-list"><h3>项目${unit}</h3>${[...new Set(graph?.nodes.map(n => n.module))].map(m => `<button data-module="${escapeHTML(m)}"><span>${escapeHTML(m || (unit === '包' ? '默认包' : '根模块'))}</span><b>${graph!.nodes.filter(n => n.module === m).length}</b></button>`).join('')}</div>`;
   $('inspector').querySelectorAll<HTMLButtonElement>('[data-module]').forEach(b => b.onclick = () => {$<HTMLInputElement>('search').value = b.dataset.module!; updateFilter();});
   scene.select('');
 }
@@ -212,12 +258,22 @@ function inspect(id: string) {
     const other = incoming_ ? edge.source : edge.target;
     const label = edge.kind === 'inherits' ? (incoming_ ? '继承自此类型' : '继承')
       : edge.kind === 'implements' ? (incoming_ ? '实现此接口' : '接口实现') : (incoming_ ? '引用此类' : '依赖引用');
-    return `<div class="relation"><button data-class="${escapeHTML(other)}">${escapeHTML(other.split('.').at(-1))}</button><span>${label}</span><small>${escapeHTML(edge.evidence[0].path)}:${edge.evidence[0].line} · ${escapeHTML(edge.evidence[0].reason)}</small></div>`;
+    return `<div class="relation"><button data-class="${escapeHTML(other)}">${escapeHTML(texts.get(other)?.name??other.split('.').at(-1))}</button><span>${label}</span><small>${escapeHTML(edge.evidence[0].path)}:${edge.evidence[0].line} · ${escapeHTML(edge.evidence[0].reason)}</small></div>`;
   }).join('') : '<p class="muted">无已解析关系</p>';
-  $('inspector').innerHTML = `<div class="class-detail"><div class="class-module">${escapeHTML(node.module || (graph?.language === 'java' ? '默认包' : ''))}</div><h2>${escapeHTML(node.qualname)}</h2><code class="source-location">${escapeHTML(node.path)}:${node.line}</code><div class="class-badges"><span>${escapeHTML(layerLabel(node.layer))}</span>${node.declaration ? `<span>${escapeHTML(node.declaration)}</span>` : ''}${node.cycle.length ? '<span class="cycle-badge">循环依赖</span>' : ''}</div><button id="focus-class" class="primary">聚焦此类</button><button id="clear-class" class="quiet">取消选择</button>${node.docstring ? `<p class="docstring">${escapeHTML(node.docstring.split('\n\n')[0])}</p>` : ''}${node.cycle.length ? `<p class="cycle-note">循环依赖组：${node.cycle.map(escapeHTML).join('、')}</p>` : ''}
-    <h3>属性 <span>${node.attributes.length}</span></h3><div class="members">${node.attributes.map(a => `<div><code>${a.visibility ? escapeHTML(a.visibility) + ' ' : ''}${escapeHTML(a.name)}${a.type ? ': ' + escapeHTML(a.type) : ''}</code><small>L${a.line}</small></div>`).join('') || '<p class="muted">无显式属性</p>'}</div>
-    <h3>方法 <span>${node.methods.length}</span></h3><div class="members">${node.methods.map(m => `<div><code>${m.visibility ? escapeHTML(m.visibility) + ' ' : ''}${escapeHTML(m.signature)}</code><small>L${m.line}</small></div>`).join('') || '<p class="muted">无显式方法</p>'}</div>
+  $('inspector').innerHTML = `<div class="class-detail"><div class="class-module">${escapeHTML(node.module || (graph?.language === 'java' ? '默认包' : ''))}</div><h2>${escapeHTML(node.qualname)}</h2><code class="source-location">${escapeHTML(node.path)}:${node.line}</code><div class="class-badges"><span>${escapeHTML(layerLabel(node.layer))}</span>${texts.has(id)||placements.has(id)?'<span title="此类含本地保存的编辑">类图草稿</span>':''}${node.declaration ? `<span>${escapeHTML(node.declaration)}</span>` : ''}${node.cycle.length ? '<span class="cycle-badge">循环依赖</span>' : ''}</div><button id="focus-class" class="primary">聚焦此类</button><button id="clear-class" class="quiet">取消选择</button>${editing?`<div class="editor-actions"><button id="edit-content" class="primary">编辑内容</button><button id="reset-position" ${placements.has(id)?'':'disabled'}>恢复自动位置</button><button id="reset-content" ${texts.has(id)?'':'disabled'}>恢复源码内容</button></div>`:''}${node.docstring ? `<p class="docstring">${escapeHTML(node.docstring.split('\n\n')[0])}</p>` : ''}${node.cycle.length ? `<p class="cycle-note">循环依赖组：${node.cycle.map(escapeHTML).join('、')}</p>` : ''}
+    <h3>属性 <span>${node.attributes.length}</span></h3><div class="members">${node.attributes.map(a => `<div><code>${a.visibility ? escapeHTML(a.visibility) + ' ' : ''}${escapeHTML(a.name)}${a.type ? ': ' + escapeHTML(a.type) : ''}</code><small>${a.line?'L'+a.line:'草稿'}</small></div>`).join('') || '<p class="muted">无显式属性</p>'}</div>
+    <h3>方法 <span>${node.methods.length}</span></h3><div class="members">${node.methods.map(m => `<div><code>${m.visibility ? escapeHTML(m.visibility) + ' ' : ''}${escapeHTML(m.signature)}</code><small>${m.line?'L'+m.line:'草稿'}</small></div>`).join('') || '<p class="muted">无显式方法</p>'}</div>
     <h3>依赖 / 基类 <span>${outgoing.length}</span></h3>${relation(outgoing, false)}<h3>被引用 / 子类 <span>${incoming.length}</span></h3>${relation(incoming, true)}</div>`;
+  if(editing){
+    $('edit-content').onclick=()=>{
+      if(app.getAttribute('aria-busy')==='true')return;
+      const original=baseGraph.nodes.find(n=>n.id===id)!,context=draftId;
+      editCard($<HTMLDialogElement>('edit-card-dialog'),texts.get(id)??originalText(original),
+        draft=>context===draftId&&saveText(id,draft));
+    };
+    $('reset-position').onclick=()=>{if(app.getAttribute('aria-busy')==='true')return;savePlacement(id,null);inspect(id);};
+    $('reset-content').onclick=()=>{if(app.getAttribute('aria-busy')!=='true')saveText(id,null);};
+  }
   $('focus-class').onclick = () => scene.focus(id);
   $('clear-class').onclick = () => {selected = ''; renderDefaultInspector(); updateFilter();};
   $('inspector').querySelectorAll<HTMLButtonElement>('[data-class]').forEach(b => b.onclick = () => inspect(b.dataset.class!));
@@ -250,7 +306,7 @@ function chooseRange(range:LayerSelection,fit=true){
 function updateFilter() {
   const query = $<HTMLInputElement>('search').value.trim().toLowerCase();
   updateSceneFilter();
-  const matches = graph?.nodes.filter(n => n.id.toLowerCase().includes(query)) || [];
+  const matches = graph?.nodes.filter(n => n.id.toLowerCase().includes(query)||n.name.toLowerCase().includes(query)) || [];
   $('search-results').hidden = !query;
   $('search-results').innerHTML = matches.slice(0, 40).map(n => `<button data-class="${escapeHTML(n.id)}" aria-label="${escapeHTML(n.name)}"><strong>${escapeHTML(n.name)}</strong><small>${escapeHTML(n.module)} · L${n.layer}</small></button>`).join('') || '<p>没有找到匹配的类</p>';
   $('search-results').querySelectorAll<HTMLButtonElement>('button').forEach(b => b.onclick = () => inspect(b.dataset.class!));
@@ -258,7 +314,7 @@ function updateFilter() {
 
 async function start() {
   try {
-    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;});
+    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;},savePlacement);
     layerRange = new LayerRange($('layer-range'),chooseRange);
     history = new HistoryPanel($('commit-history'), commit => void openRevision(commit),
       (id, offset, refresh) => api<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));
@@ -282,6 +338,13 @@ async function start() {
       return false;
     }, layer => chooseLayer(layer));
     for(const mode of forceModes) $(`${mode}-layout`).onclick=()=>void toggleForceLayout(mode);
+    $('edit-diagram').onclick=()=>{
+      editing=!editing;scene.setEditing(editing);
+      $('edit-diagram').setAttribute('aria-pressed',String(editing));
+      $('edit-diagram').textContent=editing?'退出编辑':'编辑类图';
+      $('gesture-hint').textContent=editing?'拖动类框移动 · 拖动空白旋转 · 草稿保存在此浏览器':'拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情';
+      if(selected)inspect(selected);else renderDefaultInspector();
+    };
     $('fit').onclick = restoreOverview;
     $('front').onclick = () => {
       if(!graph?.nodes.length)return;
