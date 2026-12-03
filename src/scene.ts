@@ -436,7 +436,7 @@ export class ClassScene {
       const sprite = this.sprites.get(node.id)!;
       const visible = this.includesLayer(node.layer) && (!this.onlyNeighbors || !this.selected || related.has(node.id));
       sprite.userData.filteredVisible=visible;
-      const matched = !this.query || node.id.toLowerCase().includes(this.query)||node.name.toLowerCase().includes(this.query);
+      const matched = !this.query || node.id.toLowerCase().includes(this.query)||node.name.toLowerCase().includes(this.query)||node.module.toLowerCase().includes(this.query);
       const dimmed=this.hoveredLayer!==null&&node.layer!==this.hoveredLayer;
       const opacity=(matched && (!this.selected || related.has(node.id)) ? 1 : .25)*(dimmed ? .1 : 1);
       this.opacityTransitions.set(sprite,visible?opacity:0,visible&&!dimmed,now);

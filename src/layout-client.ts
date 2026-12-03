@@ -48,11 +48,15 @@ async function compute(graph:Pick<Graph,'nodes'|'edges'>,planarForce=true){
 }
 export type LayoutMode='elk'|'planar'|'spatial';
 
+export function layoutVersion(mode:LayoutMode){
+  return mode==='planar'?LAYOUT_SIGNATURE:`${LAYOUT_SIGNATURE}:${mode==='elk'?'elk':'spatial-1'}`;
+}
+
 export function getLayout(project:string,graph:Pick<Graph,'nodes'|'edges'>,mode:LayoutMode='planar'):ReturnType<typeof cachedLayout>{
   if(mode==='planar')return cachedLayout(project,graph,store,compute);
-  if(mode==='elk')return cachedLayout(project,graph,store,g=>compute(g,false),`${LAYOUT_SIGNATURE}:elk`);
+  if(mode==='elk')return cachedLayout(project,graph,store,g=>compute(g,false),layoutVersion(mode));
   return cachedLayout(project,graph,store,async()=>{
     const planar=await getLayout(project,graph,'planar');
     return spatialLayout(planar.layout,graph);
-  },`${LAYOUT_SIGNATURE}:spatial-1`);
+  },layoutVersion(mode));
 }

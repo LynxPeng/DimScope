@@ -97,7 +97,13 @@
 #viewport[data-dragging=true] canvas{cursor:grabbing}
 .editor-actions{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
 .editor-actions button,.card-form button{font-size:12px}
-#edit-card-dialog{width:min(600px,92vw);padding:0;border-color:#b4cbd8}
+#structure-tools{display:flex;gap:6px;padding:0 16px 12px}
+#structure-tools button,.relation .remove-link{font-size:12px;padding:5px 8px}
+.relation .remove-link{margin-top:6px;color:#8c4352}
+#structure-dialog .card-form>label{margin:12px 0}
+#structure-dialog select{min-width:0;width:100%;padding:7px;border:1px solid #c9d7e3;border-radius:4px}
+#structure-dialog [role=alert]{color:#984558}
+#edit-card-dialog,#structure-dialog{width:min(600px,92vw);padding:0;border-color:#b4cbd8}
 .card-form{padding:18px 22px;color:#38516a}
 .card-form header,.card-form footer,.member-row{display:flex;align-items:center;gap:7px}
 .card-form header{justify-content:space-between;margin-bottom:16px}

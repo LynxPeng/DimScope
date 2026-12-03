@@ -366,6 +366,44 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
+test('structure editor persists classes and relations and restores parsed structure',async({page})=>{
+  await fixture(page);await page.goto('/');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  await button('编辑类图').click();
+  const count=async id=>Number(await page.locator(id).innerText());
+  const classes=await count('#class-count'),edges=await count('#edge-count');
+  await button('添加类').click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('类名',{exact:true}).fill('CacheAdapter');
+  await dialog.getByRole('button',{name:'添加',exact:true}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('CacheAdapter');
+  await expect(page.locator('#class-count')).toHaveText(String(classes+1));
+  async function connect(){
+    await button('添加关系').click();
+    await dialog.getByRole('combobox',{name:'目标类',exact:true}).selectOption({label:'tinydb.storages.JSONStorage'});
+    await dialog.getByRole('button',{name:'添加',exact:true}).click();
+    await expect(page.locator('#edge-count')).toHaveText(String(edges+1));
+  }
+  await connect();
+  await page.reload();await expect(page.locator('#edge-count')).toHaveText(String(edges+1));
+  await button('编辑类图').click();
+  await page.locator('#search').fill('CacheAdapter');await button('CacheAdapter').click();
+  await expect(page.locator('.relation')).toContainText('手动添加');
+  await button('删除关系').click();
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+  await connect();
+  page.on('dialog',d=>d.accept());
+  await button('删除类').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes));
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+  await page.locator('#search').fill('JSONStorage');await button('JSONStorage').click();
+  await button('删除类').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes-1));
+  await button('恢复源码结构').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes));
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+});
+
 test('diagram editor saves member edits and a dragged card across reloads',async({page})=>{
   await fixture(page);
   await page.goto('/');
