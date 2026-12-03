@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .repository import Repository
+from .city_timeline import build_timeline
 from .architecture_source import Snapshot
 from .architecture_models import validate_plan
 from .architecture_store import ArchitectureStore
@@ -199,6 +200,20 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
                         else:
                             page = session['repo'].history_page(session['refs'], offset, limit)
                     self.respond(200, page)
+                elif url.path == '/api/city-timeline':
+                    params = parse_qs(url.query)
+                    session = get_session(params.get('repo', [''])[0])
+                    sample = int(params.get('sample', ['0'])[0])
+                    if not 0 <= sample <= 120:
+                        raise ValueError('采样帧数必须在 0 到 120 之间。')
+                    repo = session['repo']
+                    key = (session['sha'], sample, repo.scope, repo.language)
+                    with session['lock']:
+                        cached = session.get('city')
+                        if not cached or cached['key'] != key:
+                            cached = {'key': key, 'data': build_timeline(repo, sample)}
+                            session['city'] = cached
+                    self.respond(200, cached['data'])
                 elif url.path.startswith('/api/architecture/'):
                     params = parse_qs(url.query)
                     session = get_session(params.get('repo', [''])[0])

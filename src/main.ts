@@ -8,6 +8,8 @@ import { inheritanceExceptions } from './layout-display';
 import {LayerRange} from './layer-range';
 import {HistoryPanel} from './history';
 import type {HistoryPage} from './history';
+import {CityView} from './city/view';
+import type {CityData} from './city/scene';
 import type {LayerSelection} from './layer-range';
 import type { Commit, Graph, LanguageChoice, Repo } from './types';
 
@@ -16,6 +18,7 @@ app.innerHTML = `
   <header class="topbar"><div class="brand"><span class="brand-icon">◈</span><div><strong>DimScope</strong><small>Git UML Explorer</small></div></div>
     <div class="project-heading"><span id="project-name">源码项目</span><span id="project-language" class="tag" hidden></span></div>
     <button id="history-toggle" aria-expanded="false" aria-controls="commit-history" disabled>提交历史</button>
+    <button id="city-toggle" aria-pressed="false" title="切换演化城市视图：代码城市 + 时间维" disabled>演化城市</button>
     <button id="sample" class="quiet">加载 TinyDB 样例</button>
   </header>
   <form id="project-form" class="project-bar"><label for="repo-path">Git 仓库</label><input id="repo-path" placeholder="本地 Git 仓库绝对路径" required autocomplete="off"><label for="scope">源码目录</label><input id="scope" placeholder="可选，例如 src/main/java" autocomplete="off"><label for="language">语言</label><select id="language"><option value="auto">自动检测</option><option value="python">Python</option><option value="java">Java</option></select><button type="submit" class="primary">打开项目</button></form>
@@ -30,6 +33,7 @@ app.innerHTML = `
       <div id="search-results" hidden></div><div class="legend"><label><input type="checkbox" id="inheritance" checked><i class="inherit-line"></i>继承<span id="implements-legend" hidden><i></i> 接口实现</span></label><label><input type="checkbox" id="references" checked><i class="reference-line"></i>依赖引用</label><label><input type="checkbox" id="neighbors">仅看所选类及邻居</label><span id="height-legend">高度 = 模块依赖层次</span></div>
       <div class="scene-bottom"><span>拖动旋转 · 滚轮缩放 · 右键平移 · 点击类查看详情</span><span id="metrics">WebGL 2</span></div>
     </section>
+    <section id="city-stage" class="city-stage" hidden></section>
     <aside class="details panel"><div class="panel-title"><h2>类检查器</h2><span class="muted">结构 / 证据</span></div><div id="inspector"><div class="inspector-empty"><span>◇</span><h3>从一个类开始</h3><p>点击场景中的类卡片，或搜索类名。查看完整成员、依赖方向与源码位置。</p><div class="height-note">使用模块在上<br>↓<br>被依赖模块在下</div><p>同模块的类在同一层；循环依赖的模块也放在同层。</p></div></div></aside>
   </main><footer><span id="status" role="status">正在连接本地服务…</span><span id="changes">首次载入</span><button id="diagnostics-toggle">解析提示 <b id="diagnostic-count">0</b></button></footer>
   <dialog id="diagnostics-dialog"><div class="panel-title"><h2>解析提示</h2><button id="close-diagnostics" aria-label="关闭解析提示">关闭</button></div><p>无法静态确定的目标不生成确定关系。外部基类也可能出现在这里。</p><div id="diagnostics-list"></div></dialog>`;
@@ -51,6 +55,42 @@ let pendingCommit: Commit | undefined;
 let openingProject = false;
 const forceModes=['planar','spatial'] as const;
 let layoutMode:LayoutMode='planar';
+let city: CityView | undefined;
+let cityOn = false, citySample = 0, cityTicket = 0;
+
+async function loadCity(): Promise<void> {
+  if (!repo || !city) return;
+  const ticket = ++cityTicket;
+  const project = repo;
+  city.setLoading('正在读取提交时间线…');
+  try {
+    const data = await api<CityData>(`/api/city-timeline?repo=${project.id}&sample=${citySample}`);
+    if (ticket !== cityTicket || repo !== project) return;
+    city.setData(data);
+    if (displayedCommit) city.syncCommit(displayedCommit.sha, displayedCommit.date);
+  } catch (error) {
+    if (ticket === cityTicket) showError(error);
+  }
+}
+
+function setCityMode(on: boolean): void {
+  if (on && !repo) return;
+  cityOn = on;
+  app.classList.toggle('city-on', on);
+  $('city-stage').hidden = !on;
+  $('city-toggle').setAttribute('aria-pressed', String(on));
+  if (on) {
+    if (!city) city = new CityView($('city-stage'), {
+      onCommit: sha => history.setCurrent(sha),
+      onSample: n => { citySample = n; void loadCity(); },
+    });
+    city.setActive(true);
+    void loadCity();
+  } else {
+    cityTicket++;
+    city?.setActive(false);
+  }
+}
 
 async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {...options, headers: {'Content-Type': 'application/json', ...options.headers}});
@@ -99,6 +139,8 @@ async function openProject(path: string, scope: string, language: LanguageChoice
     applyGraph(nextGraph, true, layout);
     history.setRepo(next.id, nextGraph.commit);
     $<HTMLButtonElement>('history-toggle').disabled = false;
+    $<HTMLButtonElement>('city-toggle').disabled = false;
+    if (cityOn) void loadCity();
     void architecture.setProject(next.id, nextGraph);
   } catch (error) {if (ticket === generation && !(error instanceof DOMException && error.name === 'AbortError')) {opening = false; showError(error);}}
   finally {if (ticket === generation) openingProject = false;}
@@ -122,6 +164,7 @@ async function openRevision(commit: Commit, expectedBaseline?: string) {
     sourceGraph = next;
     applyGraph(next, true, result);
     history.setCurrent(commit.sha);
+    city?.syncCommit(commit.sha, commit.date);
     architecture.setGraph(next);
     return true;
   } catch (error) {
@@ -263,6 +306,7 @@ async function start() {
     history = new HistoryPanel($('commit-history'), commit => void openRevision(commit),
       (id, offset, refresh) => api<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));
     $('history-toggle').onclick = () => $('history-toggle').setAttribute('aria-expanded', String(history.show()));
+    $('city-toggle').onclick = () => setCityMode(!cityOn);
     architecture = new ArchitecturePanel($('architecture-panel'), async plan => {
       if (plan?.baselineId) {
         if (graph?.baselineId === plan.baselineId && !opening) return true;
@@ -304,7 +348,7 @@ async function start() {
     $('diagnostics-toggle').onclick = () => $<HTMLDialogElement>('diagnostics-dialog').showModal();
     $('close-diagnostics').onclick = () => $<HTMLDialogElement>('diagnostics-dialog').close();
     document.addEventListener('keydown', e => {
-      if (e.key === '/' && !(e.target instanceof HTMLInputElement)) {e.preventDefault(); $('search').focus();}
+      if (e.key === '/' && !cityOn && !(e.target instanceof HTMLInputElement)) {e.preventDefault(); $('search').focus();}
       if (e.key === 'Escape') {$('search-results').hidden = true;}
     });
     const config = await api<{samplePath: string; initialPath: string; initialScope: string; initialLanguage?: LanguageChoice}>('/api/config');
@@ -313,5 +357,5 @@ async function start() {
     await openProject(config.initialPath, config.initialScope, language.value as LanguageChoice);
   } catch (error) {showError(error instanceof Error && /WebGL/.test(error.message) ? new Error('浏览器无法创建 WebGL 2 场景，请启用硬件加速或使用支持 WebGL 2 的浏览器。') : error);}
 }
-window.addEventListener('pagehide', () => {controller?.abort(); scene?.dispose();});
+window.addEventListener('pagehide', () => {controller?.abort(); scene?.dispose(); city?.dispose();});
 void start();
