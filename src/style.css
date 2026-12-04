@@ -92,6 +92,7 @@
   .topbar > button { flex: 0 0 auto; padding: 6px; font-size: 11px; }
 }
 .city-stage{position:relative;min-width:0;min-height:0;overflow:hidden;background:#050814}
+#city-error{padding:10px 24px;background:#fff0e6;color:#974b22;border-bottom:1px solid #ecc6ad;flex-shrink:0}
 #app.city-on .workspace{grid-template-columns:minmax(0,1fr)}
 #app.city-on .stage,#app.city-on .details,#app.city-on .architecture-panel{display:none}
 #app.city-on #city-toggle{background:#dceef3;color:#176a7e;border-color:#9abeca}

@@ -188,14 +188,17 @@ export class CityView {
     });
     this.applyFrame(0, false);
     this.renderLegend();
-    this.$('cv-loader').classList.add('done');
     this.setPlaying(!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }
 
-  setLoading(text: string): void {
+  setLoading(): void {
+    this.setPlaying(false);
     this.$('cv-loader').classList.remove('done');
-    this.$('cv-loader-text').textContent = text;
-    this.$('cv-loader-fill').style.width = '70%';
+  }
+
+  finishLoading(sample: number): void {
+    this.$<HTMLSelectElement>('cv-sample').value = String(sample);
+    this.$('cv-loader').classList.add('done');
   }
 
   syncCommit(sha: string, date?: string): void {
@@ -371,7 +374,7 @@ export class CityView {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (!this.active) return;
+    if (!this.active || !this.data || !this.$('cv-loader').classList.contains('done')) return;
     const tag = (document.activeElement as HTMLElement | null)?.tagName;
     if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (e.code === 'Space') { e.preventDefault(); this.$('cv-play').click(); }

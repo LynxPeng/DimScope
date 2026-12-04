@@ -204,14 +204,13 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
                     params = parse_qs(url.query)
                     session = get_session(params.get('repo', [''])[0])
                     sample = int(params.get('sample', ['0'])[0])
-                    if not 0 <= sample <= 120:
-                        raise ValueError('采样帧数必须在 0 到 120 之间。')
                     repo = session['repo']
-                    key = (session['sha'], sample, repo.scope, repo.language)
+                    head = session['sha']
+                    key = (head, sample, repo.scope, repo.language)
                     with session['lock']:
                         cached = session.get('city')
                         if not cached or cached['key'] != key:
-                            cached = {'key': key, 'data': build_timeline(repo, sample)}
+                            cached = {'key': key, 'data': build_timeline(repo, sample, head=head)}
                             session['city'] = cached
                     self.respond(200, cached['data'])
                 elif url.path.startswith('/api/architecture/'):

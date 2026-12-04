@@ -1,10 +1,15 @@
+import json
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from backend.city_timeline import build_timeline
 from backend.repository import Repository
+from backend.server import create_server
 
 
 class CityTimelineTests(unittest.TestCase):
@@ -82,6 +87,37 @@ class CityTimelineTests(unittest.TestCase):
     def test_empty_repository_raises(self):
         with self.assertRaises(ValueError):
             build_timeline(Repository(str(self.root)))
+
+    def open_session(self):
+        server = create_server(0, database=self.root / 'test.db')
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}'
+        body = json.dumps({'path': str(self.root), 'language': 'java'}).encode()
+        request = Request(url + '/api/open', data=body, headers={'Content-Type': 'application/json'})
+        with urlopen(request, timeout=5) as response:
+            session = json.load(response)
+        return f"{url}/api/city-timeline?repo={session['id']}"
+
+    def test_timeline_stays_on_opened_commit_when_head_advances(self):
+        first, second, opened_head = self.java_fixture()
+        url = self.open_session()
+        (self.root / 'src/com/demo/A.java').write_text('package com.demo; public class A {}')
+        self.commit('created after opening')
+        with urlopen(url, timeout=5) as response:
+            data = json.load(response)
+        self.assertEqual([commit['sha'] for commit in data['commits']], [first, second, opened_head])
+        self.assertEqual(data['meta']['totalCommits'], 3)
+
+    def test_api_rejects_one_frame_sampling_with_json_error(self):
+        self.java_fixture()
+        url = self.open_session()
+        with self.assertRaises(HTTPError) as raised:
+            urlopen(url + '&sample=1', timeout=5)
+        with raised.exception as response:
+            self.assertEqual(response.code, 400)
+            self.assertTrue(json.load(response)['error'])
 
 
 if __name__ == '__main__':

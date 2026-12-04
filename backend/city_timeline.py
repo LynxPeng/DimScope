@@ -5,9 +5,9 @@ MAX_COMMITS = 300
 METRIC_INDEX = {'m': 0, 'a': 1, 'loc': 2}
 
 
-def pick_commits(repo, sample):
+def pick_commits(repo, sample, head):
     raw = repo.git('log', '--reverse', '--topo-order', f'--max-count={MAX_COMMITS}',
-                   '--format=%H%x1f%aI%x1f%aN%x1f%s', 'HEAD')
+                   '--format=%H%x1f%aI%x1f%aN%x1f%s', head)
     commits = []
     for line in raw.decode('utf-8', errors='replace').splitlines():
         fields = line.split('\x1f')
@@ -42,8 +42,11 @@ def changed_files(repo, prev, cur):
     return paths, churn
 
 
-def build_timeline(repo, sample=0):
-    commits = pick_commits(repo, sample)
+def build_timeline(repo, sample=0, *, head='HEAD'):
+    if sample != 0 and not 2 <= sample <= 120:
+        raise ValueError('采样帧数必须为 0（全量）或 2 到 120。')
+    head = repo.resolve(head)
+    commits = pick_commits(repo, sample, head)
     if not commits:
         raise ValueError('当前仓库没有可分析的提交。')
     timeline, registry = [], {}
@@ -91,7 +94,7 @@ def build_timeline(repo, sample=0):
     return {
         'meta': {'repo': Path(repo.root).name, 'language': repo.language,
                  'commitCount': len(commits), 'sampled': bool(sample and len(commits) >= sample),
-                 'totalCommits': int(repo.git('rev-list', '--count', 'HEAD').decode().strip()),
+                 'totalCommits': int(repo.git('rev-list', '--count', head).decode().strip()),
                  'pkgPrefix': '.'.join(prefix), 'classCount': len(registry)},
         'commits': commits, 'timeline': timeline, 'registry': registry,
     }

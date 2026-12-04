@@ -23,6 +23,7 @@ app.innerHTML = `
   </header>
   <form id="project-form" class="project-bar"><label for="repo-path">Git 仓库</label><input id="repo-path" placeholder="本地 Git 仓库绝对路径" required autocomplete="off"><label for="scope">源码目录</label><input id="scope" placeholder="可选，例如 src/main/java" autocomplete="off"><label for="language">语言</label><select id="language"><option value="auto">自动检测</option><option value="python">Python</option><option value="java">Java</option></select><button type="submit" class="primary">打开项目</button></form>
   <div id="error" role="alert" hidden></div>
+  <div id="city-error" role="alert" hidden></div>
   <section id="commit-history" class="panel commit-history" aria-label="提交历史" hidden></section>
   <main class="workspace">
     <aside id="architecture-panel" class="architecture-panel panel"></aside>
@@ -57,19 +58,37 @@ const forceModes=['planar','spatial'] as const;
 let layoutMode:LayoutMode='planar';
 let city: CityView | undefined;
 let cityOn = false, citySample = 0, cityTicket = 0;
+let citySnapshot: { project: Repo; sample: number } | undefined;
+
+function showCityError(error: unknown): void {
+  const banner = $('city-error');
+  banner.textContent = `演化城市加载失败 · ${error instanceof Error ? error.message : String(error)}`;
+  banner.hidden = false;
+}
 
 async function loadCity(): Promise<void> {
   if (!repo || !city) return;
   const ticket = ++cityTicket;
   const project = repo;
-  city.setLoading('正在读取提交时间线…');
+  const sample = citySample;
+  $('city-error').hidden = true;
+  city.setLoading();
   try {
-    const data = await api<CityData>(`/api/city-timeline?repo=${project.id}&sample=${citySample}`);
+    const data = await api<CityData>(`/api/city-timeline?repo=${project.id}&sample=${sample}`);
     if (ticket !== cityTicket || repo !== project) return;
     city.setData(data);
+    citySnapshot = { project, sample };
+    city.finishLoading(sample);
     if (displayedCommit) city.syncCommit(displayedCommit.sha, displayedCommit.date);
   } catch (error) {
-    if (ticket === cityTicket) showError(error);
+    if (ticket !== cityTicket || repo !== project) return;
+    if (citySnapshot?.project === project) {
+      citySample = citySnapshot.sample;
+      city.finishLoading(citySample);
+    } else {
+      setCityMode(false);
+    }
+    showCityError(error);
   }
 }
 
@@ -80,15 +99,22 @@ function setCityMode(on: boolean): void {
   $('city-stage').hidden = !on;
   $('city-toggle').setAttribute('aria-pressed', String(on));
   if (on) {
-    if (!city) city = new CityView($('city-stage'), {
-      onCommit: sha => history.setCurrent(sha),
-      onSample: n => { citySample = n; void loadCity(); },
-    });
-    city.setActive(true);
-    void loadCity();
+    try {
+      city ??= new CityView($('city-stage'), {
+        onCommit: sha => { if (cityOn) history.setCurrent(sha); },
+        onSample: n => { citySample = n; void loadCity(); },
+      });
+      city.setActive(true);
+      void loadCity();
+    } catch (error) {
+      setCityMode(false);
+      showCityError(error);
+    }
   } else {
     cityTicket++;
     city?.setActive(false);
+    $('city-error').hidden = true;
+    if (graph) history.setCurrent(graph.commit);
   }
 }
 
@@ -119,6 +145,7 @@ function layoutProject(project: Repo) {
 async function openProject(path: string, scope: string, language: LanguageChoice) {
   openingProject = true;
   pendingCommit = undefined;
+  $('city-error').hidden = true;
   const {ticket, signal} = newRequest();
   try {
     const next = await api<Repo>('/api/open', {method: 'POST', body: JSON.stringify({path, scope, language}), signal});
@@ -164,7 +191,7 @@ async function openRevision(commit: Commit, expectedBaseline?: string) {
     sourceGraph = next;
     applyGraph(next, true, result);
     history.setCurrent(commit.sha);
-    city?.syncCommit(commit.sha, commit.date);
+    if (cityOn && citySnapshot?.project === project) city?.syncCommit(commit.sha, commit.date);
     architecture.setGraph(next);
     return true;
   } catch (error) {
