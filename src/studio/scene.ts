@@ -131,7 +131,7 @@ export function scene() {
 }
 export function populate(group: T.Group, doc: Diagram, selected = '') {
   const nodes = new Map(doc.shapes.map((n) => [n.id, n]));
-  // Preserve meshes and text textures when selecting or editing unrelated objects.
+  // Preserve geometry, including text outlines, when editing unrelated objects.
   const old = new Map(group.children.map((child) => [child.userData.id, child]));
   function update(id: string, signature: unknown[], build: () => T.Object3D) {
     const previous = old.get(id);

@@ -6,7 +6,7 @@
 
 从空白画布开始绘图，套用模板，或导入 Git 项目生成可编辑的类图。
 
-[![Version](https://img.shields.io/badge/version-0.2.1-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.2.2-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
 
 </div>
 
@@ -29,6 +29,8 @@
 | 修改 | Ctrl+D 创建副本，Delete 删除，Ctrl+Z 撤销，Ctrl+Y 重做。历史保留最近 50 步 |
 | 展示 | 在“视图”菜单中保存当前视角。按 F5 或点击“展示”隐藏编辑工具并锁定修改，仍可浏览和调整视角。Esc 返回 |
 | 保存 | 修改自动写入本机草稿。Ctrl+S 保存独立的 `.dimscope` 文件，Ctrl+O 打开文件。也可从“文件”菜单导出 PNG |
+
+类框、分隔线、文字和连线标注都使用几何图形绘制。应用内置字体，离线也能按字形轮廓绘制常用简体中文、英文和数学符号。部分生僻字和表情可能缺字。需要反复放大查看时，请保留 `.dimscope` 文件，导出的 PNG 是固定分辨率的图片。
 
 点击左上角 DimScope 返回首页。草稿保存在当前应用的 IndexedDB 内，删除草稿不影响另存的文件。打开文件后创建本机工作副本，修改原文件需再次保存。导入生成的文件包含仓库路径、类成员、提交编号和关系证据，分享前请确认内容。
 

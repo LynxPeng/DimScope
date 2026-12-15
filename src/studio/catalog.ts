@@ -1,3 +1,4 @@
+import { VectorPanel } from '../vector-text';
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { makeShape } from './diagram.ts';
@@ -52,78 +53,49 @@ function array(shape: Shape, count: number, isRack = false) {
   }
   return group;
 }
-export function texture(width: number, height: number) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const map = new T.CanvasTexture(canvas);
-  map.colorSpace = T.SRGBColorSpace;
-  map.anisotropy = 4;
-  return { ctx: canvas.getContext('2d')!, map };
-}
-
 export function caption(text: string, color = '#233950', background = true) {
   const width = Math.min(
     1280,
     Math.max(
       140,
-      Array.from(text).reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 44 : 26), 50),
+      Array.from(text.slice(0, 50)).reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 44 : 26), 50),
     ),
   );
-  const { ctx, map } = texture(width, 74);
+  const panel = new VectorPanel(width, 74);
   if (background) {
-    ctx.fillStyle = '#ffffffef';
-    ctx.beginPath();
-    ctx.roundRect(1, 1, width - 2, 72, 16);
-    ctx.fill();
-    ctx.strokeStyle = '#ced9e7';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    panel.rect(0, 0, width, 74, '#ced9e7', 0, 16);
+    panel.rect(2, 2, width - 4, 70, '#ffffff', 0.001, 14);
   }
-  ctx.fillStyle = color;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = '600 40px "Segoe UI","Microsoft YaHei",sans-serif';
-  ctx.fillText(text, width / 2, 37, width - 28);
-  const sprite = new T.Sprite(new T.SpriteMaterial({ map, transparent: true, depthWrite: false }));
-  sprite.scale.set(width / 110, 74 / 110, 1);
-  sprite.renderOrder = 5;
-  return sprite;
+  panel.text(text, width / 2, 51, 40, color, width - 28, 'bold', 'center');
+  const label = panel.mesh({ transparent: true, depthWrite: false }, true);
+  label.scale.set(width / 110, 74 / 110, 1);
+  label.renderOrder = 5;
+  return label;
 }
 function card(n: Shape) {
   const [w, h, d] = n.size,
     body = block(w, h, d, n.color);
-  const { ctx, map } = texture(768, 480);
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, 768, 480);
-  ctx.fillStyle = n.color;
-  ctx.fillRect(0, 0, 768, 100);
-  ctx.font = 'bold 50px "Segoe UI","Microsoft YaHei"';
-  ctx.fillStyle = '#fff';
-  ctx.fillText(n.name, 26, 67, 712);
-  ctx.fillStyle = '#273951';
-  ctx.font = '36px Consolas,"Microsoft YaHei"';
-  const contents = ['attributes', 'methods'].map((key) =>
-    String(n.data[key] || '')
-      .split('\n')
-      .filter(Boolean),
-  );
+  const panel = new VectorPanel(768, 480);
+  panel.rect(0, 0, 768, 100, n.color);
+  panel.rect(0, 100, 768, 380, '#ffffff');
+  panel.text(n.name, 26, 68, 50, '#ffffff', 712, 'bold');
   let y = 116;
-  for (const lines of contents) {
-    ctx.fillStyle = '#d1dce9';
-    ctx.fillRect(0, y - 16, 768, 3);
-    ctx.fillStyle = '#273951';
-    for (const line of lines) {
+  for (const key of ['attributes', 'methods']) {
+    panel.rect(0, y - 16, 768, 3, '#d1dce9', 0.001);
+    for (const line of String(n.data[key] || '')
+      .split('\n')
+      .filter(Boolean)) {
       if (y >= 410) {
-        ctx.fillText('…', 24, 453);
+        panel.text('…', 24, 453, 36, '#273951', 716, 'mono');
         break;
       }
-      ctx.fillText(line, 24, y + 30, 716);
+      panel.text(line, 24, y + 30, 36, '#273951', 716, 'mono');
       y += 46;
     }
     y += 20;
   }
-  const face = new T.Mesh(new T.PlaneGeometry(w * 0.99, d * 0.99), new T.MeshBasicMaterial({ map }));
+  const face = panel.mesh();
+  face.scale.set(w * 0.99, d * 0.99, 1);
   face.rotation.x = -Math.PI / 2;
   face.position.y = h / 2 + 0.012;
   body.add(face);
@@ -143,14 +115,14 @@ registerShape('cylinder', {
   category: basic,
   size: [2.1, 2.6, 2.1],
   color: palette[1],
-  draw: (n) => solid(new T.CylinderGeometry(0.5, 0.5, 1, 48).scale(...n.size), n.color),
+  draw: (n) => solid(new T.CylinderGeometry(0.5, 0.5, 1, 128).scale(...n.size), n.color),
 });
 registerShape('sphere', {
   title: '球体',
   category: basic,
   size: [2, 2, 2],
   color: palette[2],
-  draw: (n) => solid(new T.SphereGeometry(0.5, 36, 24).scale(...n.size), n.color),
+  draw: (n) => solid(new T.SphereGeometry(0.5, 96, 64).scale(...n.size), n.color),
 });
 registerShape('plane', {
   title: '平面',

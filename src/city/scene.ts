@@ -1,3 +1,4 @@
+import { VectorPanel, type VectorMesh } from '../vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -37,7 +38,7 @@ interface Building {
 }
 interface District {
   pkg: string; short: string; ids: string[]; hue: number; color: THREE.Color;
-  plate: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>; edges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; label: THREE.Sprite;
+  plate: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>; edges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; label: VectorMesh;
   cx: number; cz: number; w: number; d: number;
 }
 interface Beacon { beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>; ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; life: number; ttl: number; active: boolean; baseScale: number }
@@ -94,22 +95,13 @@ function glowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function labelSprite(text: string, color: string): THREE.Sprite {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 128;
-  const g = c.getContext('2d')!;
-  g.font = '600 52px Rajdhani, "Microsoft YaHei", sans-serif';
-  g.textAlign = 'left'; g.textBaseline = 'middle';
-  g.shadowColor = color; g.shadowBlur = 18;
-  g.fillStyle = color; g.fillText(text, 16, 64);
-  g.shadowBlur = 0;
-  g.fillStyle = 'rgba(238,242,255,0.92)'; g.fillText(text, 16, 64);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
-  sprite.scale.set(8.4, 2.1, 1);
-  sprite.userData.ownTexture = tex;
-  return sprite;
+function districtLabel(text: string, color: string) {
+  const panel = new VectorPanel(512, 128);
+  panel.rect(0, 35, 6, 56, color);
+  panel.text(text, 16, 82, 52, '#eef2ff', 480, 'bold');
+  const label = panel.mesh({ transparent: true, depthWrite: false, fog: false }, true);
+  label.scale.set(8.4, 2.1, 1);
+  return label;
 }
 
 export class CityScene {
@@ -338,7 +330,7 @@ export class CityScene {
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(plate.geometry), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.55 }));
       plate.add(edges);
       const short = pkg.startsWith(prefix) ? pkg.slice(prefix.length) : pkg;
-      const label = labelSprite(`${short || '(default)'}  ·  ${ids.length}`, '#' + color.getHexString());
+      const label = districtLabel(`${short || '(default)'}  ·  ${ids.length}`, '#' + color.getHexString());
       this.cityGroup.add(plate, label);
       this.districts.set(pkg, { pkg, short, ids, hue, color, plate, edges, label, cx: 0, cz: 0, w: 1, d: 1 });
     });
@@ -661,7 +653,7 @@ export class CityScene {
       d.plate.material.dispose();
       d.edges.geometry.dispose();
       d.edges.material.dispose();
-      (d.label.userData.ownTexture as THREE.Texture).dispose();
+      d.label.geometry.dispose();
       d.label.material.dispose();
       this.cityGroup.remove(d.plate, d.label);
     }

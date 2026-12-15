@@ -41,7 +41,6 @@ export class Viewport {
     this.grid.material.transparent = true;
     this.grid.material.opacity = 0.52;
     this.grid.material.depthWrite = false;
-    this.renderer.setPixelRatio(Math.min(2, devicePixelRatio));
     this.camera.position
       .set(...angles.iso)
       .normalize()
@@ -67,7 +66,9 @@ export class Viewport {
       const w = host.clientWidth,
         h = host.clientHeight;
       if (!w || !h) return;
-      this.renderer.setSize(w, h);
+      this.renderer.setDrawingBufferSize(w, h, devicePixelRatio);
+      this.canvas.style.width = w + 'px';
+      this.canvas.style.height = h + 'px';
       this.camera.right = (10 * w) / h;
       this.camera.left = -this.camera.right;
       this.camera.updateProjectionMatrix();

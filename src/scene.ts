@@ -1,3 +1,4 @@
+import { VectorPanel, type VectorMesh } from './vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ClassNode, Graph, Edge } from './types';
@@ -23,7 +24,7 @@ export class ClassScene {
   readonly scene = new THREE.Scene();
   readonly controls: OrbitControls;
   private content = new THREE.Group();
-  private sprites = new Map<string, THREE.Sprite | THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
+  private sprites = new Map<string, VectorMesh>();
   private edgeObjects:VisualEdge[]=[];
   private movingPackage?:ModuleGroup;
   private members=new Set<string>();
@@ -326,19 +327,17 @@ export class ClassScene {
       new THREE.Vector3(x-width/2,y+.015,z-depth/2),new THREE.Vector3(x+width/2,y+.015,z-depth/2),
       new THREE.Vector3(x+width/2,y+.015,z+depth/2),new THREE.Vector3(x-width/2,y+.015,z+depth/2)
     ]),new THREE.LineBasicMaterial({color:'#afc4d7',opacity:this.spatial ? .4 : 1})); group.add(border);
-    const canvas = document.createElement('canvas'); canvas.width=2048; canvas.height=Math.ceil(2048*1.35/(width-1));
-    const h=canvas.height;
-    const ctx=canvas.getContext('2d')!;
-    ctx.fillStyle='#e7f0f7';ctx.fillRect(0,0,2048,h);
-    ctx.fillStyle=COLORS[layer%COLORS.length];ctx.fillRect(0,0,14,h);
+    const h = Math.ceil(2048*1.35/(width-1));
+    const panel = new VectorPanel(2048,h);
+    panel.rect(0,0,2048,h,'#e7f0f7');
+    panel.rect(0,0,14,h,COLORS[layer%COLORS.length],.001);
     const layerName = this.graph?.architectureLayers?.find(item=>item.order===layer)?.name || '模块依赖层';
     const titleText = this.graph?.pendingLayer === layer ? '待分层区' : `L${layer}  /  ${layerName}`;
-    ctx.fillStyle='#2c506e';ctx.font=`bold ${h*.5}px "Segoe UI", "Microsoft YaHei"`;ctx.fillText(titleText,48,h*.68,1200);
-    ctx.font=`${h*.38}px "Segoe UI", "Microsoft YaHei"`;ctx.textAlign='right';ctx.fillStyle='#6b8399';
     const internal = this.graph!.edges.filter(e=>board.ids.includes(e.source)&&board.ids.includes(e.target)).length;
-    ctx.fillText(`${board.modules.length} ${this.graph?.language === 'java' ? '包' : '模块'}    ${board.ids.length} 类    ${internal} 层内关系`,1990,h*.68);
-    const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
-    const header=new THREE.Mesh(new THREE.PlaneGeometry(width-1,1.35),new THREE.MeshBasicMaterial({map,side:THREE.DoubleSide}));
+    panel.text(titleText,48,h*.68,h*.5,'#2c506e',1200,'bold');
+    panel.text(`${board.modules.length} ${this.graph?.language === 'java' ? '包' : '模块'}    ${board.ids.length} 类    ${internal} 层内关系`,1990,h*.68,h*.38,'#6b8399',740,'normal','right');
+    const header = panel.mesh({side:THREE.DoubleSide});
+    header.scale.set(width-1,1.35,1);
     header.rotation.x=-Math.PI/2;header.position.set(x,y+.025,z-depth/2+1.05);group.add(header);
     const modules = [...new Set(this.graph!.nodes.map(n=>n.module))].sort();
     for (const block of board.modules) {
@@ -352,14 +351,12 @@ export class ClassScene {
         new THREE.Vector3(left,blockY+.02,top),new THREE.Vector3(right,blockY+.02,top),
         new THREE.Vector3(right,blockY+.02,bottom),new THREE.Vector3(left,blockY+.02,bottom)
       ]),new THREE.LineBasicMaterial({color,transparent:true,opacity:.5})));
-      const labelCanvas=document.createElement('canvas');labelCanvas.width=1536;labelCanvas.height=Math.ceil(1536*.8/(block.width-.6));
-      const labelCtx=labelCanvas.getContext('2d')!;
-      labelCtx.fillStyle=color;labelCtx.font=`bold ${labelCanvas.height*.6}px "Cascadia Code", Consolas, monospace`;
+      const height = Math.ceil(1536*.8/(block.width-.6));
+      const heading = new VectorPanel(1536,height);
       const moduleName = block.module || (this.graph?.language === 'java' ? '默认包' : '(root)');
-      const text=`${moduleName}  ·  ${block.ids.length}`;
-      labelCtx.fillText(text,12,labelCanvas.height*.72,1508);
-      const texture=new THREE.CanvasTexture(labelCanvas);texture.colorSpace=THREE.SRGBColorSpace;
-      const title=new THREE.Mesh(new THREE.PlaneGeometry(block.width-.6,.8),new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false}));
+      heading.text(`${moduleName}  ·  ${block.ids.length}`,12,height*.72,height*.6,color,1508,'bold');
+      const title = heading.mesh({transparent:true,side:THREE.DoubleSide,depthWrite:false});
+      title.scale.set(block.width-.6,.8,1);
       title.rotation.x=-Math.PI/2;title.position.set(block.x,blockY+.03,top+.65);group.add(title);
       for(const obj of group.children.slice(start)){
         Object.assign(obj.userData,{packageId:block.ids[0],homeX:obj.position.x,homeZ:obj.position.z,normalColor:color});
@@ -437,48 +434,38 @@ export class ClassScene {
   }
 
   private label(text: string, color: string) {
-    const canvas = document.createElement('canvas'); canvas.width = 240; canvas.height = 120;
-    const ctx = canvas.getContext('2d')!; ctx.fillStyle = color; ctx.font = 'bold 60px "Segoe UI"'; ctx.fillText(text, 12, 80);
-    const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
-    return new THREE.Sprite(new THREE.SpriteMaterial({map: texture, depthWrite: false}));
+    const panel = new VectorPanel(240, 120);
+    panel.text(text, 12, 80, 60, color, 220, 'bold');
+    return panel.mesh({transparent: true, depthWrite: false}, true);
   }
 
   private card(node: ClassNode, color: string) {
-    const canvas = document.createElement('canvas'); canvas.width = 900; canvas.height = 526;
-    const ctx = canvas.getContext('2d')!;
+    const panel = new VectorPanel(900, 526);
     const changed = this.changes.get(node.id);
-    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.roundRect(3, 3, 894, 520, 14); ctx.fill();
-    ctx.strokeStyle = changed ? '#bc7d2f' : '#bdccdb'; ctx.lineWidth = changed ? 7 : 3; ctx.stroke();
-    ctx.fillStyle = color; ctx.fillRect(5, 17, 9, 490);
-    ctx.fillStyle = '#63768c'; ctx.font = '26px "Cascadia Code", Consolas, monospace';
+    const inset = changed ? 7 : 3;
+    panel.rect(1, 1, 898, 524, changed ? '#bc7d2f' : '#bdccdb', 0, 16);
+    panel.rect(inset, inset, 900-2*inset, 526-2*inset, '#ffffff', .001, 14);
+    panel.rect(5, 17, 9, 490, color, .002);
     const stereotype = node.declaration && node.declaration !== 'class' ? `«${node.declaration}» ` : '';
     const module = node.module || (this.graph?.language === 'java' ? '默认包' : '');
-    ctx.fillText(stereotype + module.slice(-42), 35, 43, 840);
-    ctx.fillStyle = '#1d3047'; ctx.font = 'bold 68px "Segoe UI", sans-serif';
-    let name = node.name; while (ctx.measureText(name).width > 820 && name.length > 4) name = name.slice(0, -2) + '…';
-    ctx.fillText(name, 35, 108);
-    ctx.strokeStyle = '#d9e2ec'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(20, 124); ctx.lineTo(880, 124); ctx.stroke();
-    ctx.font = '32px "Cascadia Code", Consolas, monospace'; ctx.fillStyle = '#415a72';
+    panel.text(stereotype + module.slice(-42), 35, 43, 26, '#63768c', 840, 'mono');
+    panel.text(node.name, 35, 108, 68, '#1d3047', 820, 'bold');
+    panel.rect(20, 123, 860, 2, '#d9e2ec', .002);
+    panel.rect(20, 274, 860, 2, '#d9e2ec', .002);
     const attrs = node.attributes.slice(0, 3).map(a => `${a.visibility ?? (a.name.startsWith('_') ? '−' : '+')} ${a.name}${a.type ? ': ' + a.type : ''}`);
     if (!attrs.length) attrs.push('（无显式属性）');
-    attrs.forEach((text, i) => ctx.fillText(text.length > 48 ? text.slice(0, 47) + '…' : text, 35, 166 + i * 38));
-    ctx.beginPath(); ctx.moveTo(20, 275); ctx.lineTo(880, 275); ctx.stroke();
     const methods = node.methods.slice(0, 4).map(m => m.visibility ? `${m.visibility} ${m.signature}`
       : `${m.name.startsWith('_') ? '−' : '+'} ${m.name}(${m.signature.split('(')[1]?.split(')')[0] || ''})`);
     if (!methods.length) methods.push('（无显式方法）');
-    methods.forEach((text, i) => ctx.fillText(text.length > 48 ? text.slice(0, 47) + '…' : text, 35, 317 + i * 38));
-    ctx.fillStyle = color; ctx.font = '28px "Segoe UI", sans-serif';
     const layerLabel = this.graph?.pendingLayer === node.layer ? '待分层' : `L${node.layer}`;
-    ctx.fillText(`${layerLabel}  ·  ${node.attributes.length} 属性 / ${node.methods.length} 方法${node.cycle.length ? '  ·  模块循环' : ''}`, 35, 493);
-    const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    if (this.horizontal) {
-      const plane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({map: texture, transparent: true, side: THREE.DoubleSide, depthWrite: true}));
-      plane.rotation.x = -Math.PI / 2;
-      return plane;
-    }
-    return new THREE.Sprite(new THREE.SpriteMaterial({map: texture, transparent: true, depthWrite: true}));
+    const line = (text: string, y: number) =>
+      panel.text(text.length > 48 ? text.slice(0, 47) + '…' : text, 35, y, 32, '#415a72', 840, 'mono');
+    attrs.forEach((text, i) => line(text, 166 + i * 38));
+    methods.forEach((text, i) => line(text, 317 + i * 38));
+    panel.text(`${layerLabel}  ·  ${node.attributes.length} 属性 / ${node.methods.length} 方法${node.cycle.length ? '  ·  模块循环' : ''}`, 35, 493, 28, color, 840);
+    const plane = panel.mesh({transparent: true, side: this.horizontal ? THREE.DoubleSide : THREE.FrontSide}, !this.horizontal);
+    if (this.horizontal) plane.rotation.x = -Math.PI / 2;
+    return plane;
   }
 
   setOrientation(horizontal: boolean) {
