@@ -6,7 +6,7 @@
 
 从空白画布开始绘图，套用模板，或导入 Git 项目生成可编辑的类图。
 
-[![Version](https://img.shields.io/badge/version-0.2.0-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.2.1-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
 
 </div>
 
@@ -23,6 +23,7 @@
 | 操作 | 使用方式 |
 | --- | --- |
 | 添加图形 | 点击左侧图形或拖进画布，选中后在右侧修改名称、颜色、坐标、尺寸和类型专属属性 |
+| 编辑类框 | 选择工具下，双击 UML 类框修改类名、所属模块、属性和方法，Ctrl+Enter 保存，Esc 取消。选中后拖动四角等比缩放，拖边中点单独调整宽度或纵深。拖动中按 Esc 恢复原尺寸 |
 | 在三维空间移动 | 拖动图形，按住 Shift 拖动调整高度。拖动空白处旋转，右键平移，滚轮缩放。按 F 适应窗口 |
 | 连接 | 按 C 或点击“连线”，依次点击起点和终点。选中连线可修改标注、颜色和关系 |
 | 修改 | Ctrl+D 创建副本，Delete 删除，Ctrl+Z 撤销，Ctrl+Y 重做。历史保留最近 50 步 |

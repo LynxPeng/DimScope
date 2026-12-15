@@ -13,6 +13,7 @@ export interface ShapeType {
   defaults?: Record<string, string>;
   draw: (shape: Shape) => T.Object3D;
   label?: boolean;
+  resizePlane?: 'xz';
 }
 export const catalog = new Map<string, ShapeType>();
 export function registerShape(key: string, type: ShapeType) {
@@ -172,6 +173,7 @@ registerShape('text', {
 });
 registerShape('uml', {
   title: 'UML 类',
+  resizePlane: 'xz',
   category: tech,
   size: [6.4, 0.24, 4],
   color: palette[0],

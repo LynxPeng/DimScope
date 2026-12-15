@@ -113,8 +113,22 @@ try {
     await expect(page.locator('[name=path]')).toHaveValue(repo);
     await page.locator('dialog [type=submit]').click();
     await expect(page.locator('#objects')).toContainText('Sample', { timeout: 15000 });
+    await page.locator('#stage canvas').dblclick();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('类名').fill('Renamed');
+    await dialog.getByLabel('类名').press('Control+Enter');
+    await expect(page.locator('#objects')).toContainText('Renamed');
+    const handle = page.locator('[data-grip=se]');
+    const box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 70, box.y - 45, { steps: 5 });
+    await page.mouse.up();
+    expect(Number(await page.locator('[data-field="size:0"]').inputValue())).toBeLessThan(6.4);
   });
-  console.log('Packaged app passed Python, editor, city, restart, folder picker and Java checks.');
+  console.log(
+    'Packaged app passed Python, editor, city, restart, folder picker, Java import and UML resize/edit checks.',
+  );
 } finally {
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
 }

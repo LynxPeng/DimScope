@@ -33,6 +33,11 @@ function endpoint(a: Shape, b: Shape, port?: string) {
   const p = a.ports.find((p) => p.id === port);
   if (p) return origin.add(new T.Vector3(...p.position));
   const delta = new T.Vector3(...b.position).sub(origin);
+  // A class connects at its outline, even when the other class is on a different floor.
+  if (catalog.get(a.kind)?.resizePlane === 'xz') {
+    const scale = Math.max(Math.abs(delta.x) / a.size[0], Math.abs(delta.z) / a.size[2]);
+    if (scale >= 0.5) return origin.addScaledVector(delta.setY(0), 0.5 / scale);
+  }
   const ratio = Math.max(...delta.toArray().map((v, i) => (2 * Math.abs(v)) / a.size[i]));
   return origin.addScaledVector(delta, 1 / Math.max(ratio, 2));
 }

@@ -1,12 +1,15 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { angles, dispose, fit, populate, scene, linkObject } from './scene.ts';
-import type { CameraPose, Diagram, Vec } from './diagram.ts';
+import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
+import { catalog } from './catalog.ts';
+import { ResizeHandles } from './resize.ts';
 
 export type Tool = 'select' | 'link' | 'pan' | 'orbit';
 type Actions = {
   choose: (id: string) => void;
-  move: (id: string, pos: Vec) => void;
+  transform: (shape: Shape) => void;
+  editContent: (id: string) => void;
   zoom: (value: number) => void;
   insert: (key: string, point: Vec) => void;
   rotate: () => void;
@@ -22,6 +25,9 @@ export class Viewport {
   private ray = new T.Raycaster();
   private observer: ResizeObserver;
   private selection?: T.Box3Helper;
+  private handles: ResizeHandles;
+  private selected = '';
+  private clicked = '';
   private doc!: Diagram;
   private actions: Actions;
   private tool: Tool = 'select';
@@ -41,6 +47,16 @@ export class Viewport {
       .normalize()
       .multiplyScalar(120);
     host.prepend(this.canvas);
+    this.handles = new ResizeHandles(
+      host,
+      this.camera,
+      (n) => {
+        const original = this.doc.shapes.find((s) => s.id === n.id);
+        if (!original || original === n) this.draw(this.doc, this.selected);
+        else this.preview(original, n);
+      },
+      actions.transform,
+    );
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.maxPolarAngle = Math.PI * 0.98;
     this.controls.minZoom = 0.005;
@@ -64,6 +80,16 @@ export class Viewport {
     this.canvas.addEventListener('pointermove', this.move, true);
     this.canvas.addEventListener('pointerup', this.up, true);
     this.canvas.addEventListener('pointercancel', () => this.cancelDrag(), true);
+    this.canvas.addEventListener('dblclick', (event) => {
+      if (
+        event.button === 0 &&
+        !this.presenting &&
+        this.tool === 'select' &&
+        this.clicked === this.selected &&
+        this.clicked
+      )
+        this.actions.editContent(this.clicked);
+    });
     this.canvas.addEventListener('dragover', (e) => {
       if (!this.presenting) e.preventDefault();
     });
@@ -87,6 +113,7 @@ export class Viewport {
   }
   private render() {
     this.renderer.render(this.world, this.camera);
+    this.handles.update();
     this.actions.zoom(Math.round((this.camera.zoom / this.initialZoom) * 100));
   }
   private setRay(e: MouseEvent) {
@@ -106,6 +133,7 @@ export class Viewport {
     return pt.toArray().map((x) => Math.round(x * scale) / scale) as Vec;
   }
   private down = (e: PointerEvent) => {
+    this.clicked = '';
     if (this.presenting || e.button !== 0 || !e.isPrimary || ['orbit', 'pan'].includes(this.tool)) return;
     this.setRay(e);
     const hit = this.ray.intersectObjects(this.content.children, true)[0];
@@ -140,12 +168,17 @@ export class Viewport {
     else if (Math.abs(normal.y) > 0.15) delta.addScaledVector(normal, -delta.y / normal.y);
     drag.value = this.snap(drag.origin.clone().add(delta));
     if (!e.shiftKey && Math.abs(normal.y) > 0.15) drag.value[1] = node.position[1];
+    this.handles.show();
+    this.preview(node, { ...node, position: drag.value });
+  };
+  private preview(node: Shape, next: Shape) {
     const objects = new Map(this.content.children.map((o) => [o.userData.id, o]));
     const moving = objects.get(node.id)!;
     delete moving.userData.signature;
-    moving.position.fromArray(drag.value);
+    moving.position.fromArray(next.position);
+    moving.scale.set(next.size[0] / node.size[0], 1, next.size[2] / node.size[2]);
     const nodes = new Map(this.doc.shapes.map((n) => [n.id, n]));
-    nodes.set(node.id, { ...node, position: drag.value });
+    nodes.set(node.id, next);
     for (const link of this.doc.links)
       if (link.from === node.id || link.to === node.id) {
         const old = objects.get(link.id)!;
@@ -153,17 +186,26 @@ export class Viewport {
         dispose(old);
         this.content.add(linkObject({ ...link, route: undefined }, nodes, false));
       }
-    if (this.selection) this.selection.visible = false;
+    if (this.selection) {
+      this.selection.visible = this.selected === node.id;
+      this.selection.box
+        .setFromCenterAndSize(new T.Vector3(...next.position), new T.Vector3(...next.size))
+        .expandByScalar(catalog.get(node.kind)?.resizePlane ? 0.012 : 0.13);
+    }
     this.render();
-  };
+  }
   private up = (e: PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) return;
     const drag = this.drag;
     this.drag = undefined;
     if (drag) {
       e.stopImmediatePropagation();
-      if (drag.value) this.actions.move(drag.id, drag.value);
-      else this.actions.choose(drag.id);
+      const node = this.doc.shapes.find((n) => n.id === drag.id);
+      if (drag.value && node) this.actions.transform({ ...node, position: drag.value });
+      else {
+        if (node && this.tool === 'select') this.clicked = node.id;
+        this.actions.choose(drag.id);
+      }
     } else if (this.start && this.start.distanceTo(new T.Vector2(e.clientX, e.clientY)) < 4)
       this.actions.choose('');
     this.start = undefined;
@@ -172,7 +214,7 @@ export class Viewport {
     this.start = undefined;
     if (this.drag) {
       this.drag = undefined;
-      this.draw(this.doc);
+      this.draw(this.doc, this.selected);
     }
   }
   mode(tool: Tool, presenting: boolean) {
@@ -182,7 +224,12 @@ export class Viewport {
     this.controls.mouseButtons.LEFT = tool === 'pan' ? T.MOUSE.PAN : T.MOUSE.ROTATE;
     this.canvas.style.cursor = tool === 'link' ? 'crosshair' : tool === 'select' ? 'default' : 'grab';
   }
+  cancelResize() {
+    return this.handles.cancel();
+  }
   draw(doc: Diagram, selection = '') {
+    this.handles.cancel();
+    this.selected = selection;
     this.doc = doc;
     this.world.background = new T.Color(doc.view.background);
     this.grid.visible = !this.presenting && doc.view.grid;
@@ -194,10 +241,15 @@ export class Viewport {
       this.selection = undefined;
     }
     const node = doc.shapes.find((n) => n.id === selection);
+    this.handles.show(
+      !this.presenting && this.tool === 'select' && node && catalog.get(node.kind)?.resizePlane === 'xz'
+        ? node
+        : undefined,
+    );
     if (node) {
       const box = new T.Box3()
         .setFromCenterAndSize(new T.Vector3(...node.position), new T.Vector3(...node.size))
-        .expandByScalar(0.13);
+        .expandByScalar(catalog.get(node.kind)?.resizePlane ? 0.012 : 0.13);
       this.selection = new T.Box3Helper(box, 0x256aff);
       this.world.add(this.selection);
     }
@@ -244,6 +296,7 @@ export class Viewport {
     return url;
   }
   dispose() {
+    this.handles.dispose();
     this.observer.disconnect();
     this.controls.dispose();
     dispose(this.world);

@@ -420,6 +420,49 @@ aside details:not([open]) svg {
   touch-action: none;
   outline: 0;
 }
+.resize-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.resize-layer button[hidden] {
+  display: none;
+}
+.resize-layer button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+  padding: 0;
+  width: 19px;
+  height: 19px;
+  border: 0;
+  background: transparent;
+}
+.resize-layer button::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border: 2px solid #2264e6;
+  background: white;
+  box-shadow: 0 1px 3px #12396d38;
+  border-radius: 3px;
+}
+.resize-layer button:hover::after,
+.resize-layer button:active::after {
+  background: #2264e6;
+  border-color: white;
+  box-shadow: 0 0 0 1px #2264e6;
+}
+dialog .content-editor textarea {
+  font:
+    14px/1.5 Consolas,
+    'Microsoft YaHei',
+    monospace;
+}
+dialog .content-editor .actions {
+  justify-content: flex-end;
+}
 .docname,
 .viewbar,
 .exit {

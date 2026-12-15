@@ -107,9 +107,11 @@ function refresh(keepFields = false) {
       ? selected
         ? '点击目标图形完成连接 · Esc 取消'
         : '点击起点图形'
-      : doc.shapes.length
-        ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
-        : '从左侧拖入图形，或通过“文件”导入项目';
+      : current && 'size' in current && catalog.get(current.kind)?.resizePlane && tool === 'select'
+        ? '双击编辑内容 · 拖角等比缩放 · 拖边调整宽度或纵深'
+        : doc.shapes.length
+          ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
+          : '从左侧拖入图形，或通过“文件”导入项目';
   $('objects').innerHTML =
     all
       .map(
@@ -193,11 +195,14 @@ async function open(doc: Diagram, id: string = uid()) {
       insert,
       zoom: (n) => ($('zoom').textContent = n + '%'),
       rotate: () => ($<HTMLSelectElement>('angle').value = 'free'),
-      move: (key, pos) => {
-        selected = key;
+      editContent,
+      transform: ({ id, position, size }) => {
+        selected = id;
         edit((d) => {
-          d.shapes.find((n) => n.id === key)!.position = pos;
-          resetRoutes(d, key);
+          const n = d.shapes.find((n) => n.id === id)!;
+          n.position = position;
+          n.size = size;
+          resetRoutes(d, id);
         });
       },
     });
@@ -218,10 +223,64 @@ async function open(doc: Diagram, id: string = uid()) {
   }
 }
 function dialog(title: string, content: string) {
+  modal.setAttribute('aria-label', title);
   modal.innerHTML =
     '<div class="dialog-title">' + title + cmd('close', '关闭', 'X', '', true) + '</div>' + content;
   modal.querySelector('button')!.onclick = () => modal.close();
   modal.showModal();
+}
+function editContent(id: string) {
+  const node = editor?.doc.shapes.find((n) => n.id === id);
+  if (!node || editor?.presenting || modal.open) return;
+  const def = catalog.get(node.kind);
+  const fields = Object.entries(def?.fields ?? {});
+  dialog(
+    '编辑 ' + esc(def?.title ?? '图形'),
+    '<form class="content-editor"><label>' +
+      (node.kind === 'uml' ? '类名' : '名称') +
+      '<input name="title" autocomplete="off" autofocus value="' +
+      esc(node.name) +
+      '"></label>' +
+      fields
+        .map(
+          ([key, label], i) =>
+            '<label>' +
+            esc(label) +
+            '<textarea name="field' +
+            i +
+            '" rows="' +
+            (key === 'attributes' || key === 'methods' ? 4 : 1) +
+            '">' +
+            esc(node.data[key]) +
+            '</textarea></label>',
+        )
+        .join('') +
+      '<div class="actions"><button type="button">取消</button><button class="primary" type="submit">保存</button></div></form>',
+  );
+  const form = modal.querySelector('form')!;
+  form.querySelector('input')!.select();
+  form.querySelector('button')!.onclick = () => modal.close();
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    const name = String(data.get('title')).trim();
+    const values = fields.map((_, i) => String(data.get('field' + i)));
+    modal.close();
+    if (name === node.name && fields.every(([k], i) => values[i] === String(node.data[k] ?? ''))) return;
+    edit((doc) => {
+      const target = doc.shapes.find((n) => n.id === id)!;
+      target.name = name;
+      fields.forEach(([key], i) => {
+        target.data[key] = values[i];
+      });
+    });
+  };
+  form.onkeydown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  };
 }
 function importProject() {
   const controller = new AbortController();
@@ -336,7 +395,7 @@ async function action(id: string) {
     case 'help':
       return dialog(
         '操作指南',
-        '<section class="guide"><p>从图形库拖入图形，或点击添加。选中对象后在右侧编辑名称、颜色、坐标和尺寸。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>拖动空白处旋转，右键平移，滚轮缩放，Shift + 拖动图形调整高度。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
+        '<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>拖动空白处旋转，右键平移，滚轮缩放，Shift + 拖动图形调整高度。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
       );
   }
   if (!editor || !viewport) return;
@@ -486,6 +545,10 @@ root.addEventListener('change', (e) => {
 });
 window.addEventListener('keydown', (e) => {
   if (modal.open || e.altKey) return;
+  if (e.key === 'Escape' && viewport?.cancelResize()) {
+    e.preventDefault();
+    return;
+  }
   if (e.key === 'Escape' && root.querySelector('nav details[open]')) {
     root.querySelector('nav details[open]')!.removeAttribute('open');
     return;
