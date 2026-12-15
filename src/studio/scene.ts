@@ -30,6 +30,22 @@ export function shapeObject(n: Shape, labels: boolean) {
   }
   return root;
 }
+
+function shapeSignature(n: Shape, labels: boolean) {
+  return [n, labels];
+}
+
+// A live resize uses the same layout as opening a saved node. Keep the last
+// preview on commit so the outlines remain visible until Troika finishes.
+export function resizeObject(n: Shape, labels: boolean) {
+  const root = shapeObject(n, labels);
+  root.userData.signature = JSON.stringify(shapeSignature(n, labels));
+  root.traverse((child) => {
+    if (child instanceof VectorMesh) child.resizing = true;
+  });
+  root.userData.resizing = true;
+  return root;
+}
 function endpoint(a: Shape, b: Shape, port?: string) {
   const origin = new T.Vector3(...a.position);
   const p = a.ports.find((p) => p.id === port);
@@ -139,6 +155,12 @@ export function populate(group: T.Group, doc: Diagram, selected = '') {
     const previous = old.get(id);
     const key = JSON.stringify(signature);
     if (previous?.userData.signature === key) {
+      if (previous.userData.resizing) {
+        previous.traverse((child) => {
+          if (child instanceof VectorMesh) child.resizing = false;
+        });
+        delete previous.userData.resizing;
+      }
       old.delete(id);
       return;
     }
@@ -146,7 +168,8 @@ export function populate(group: T.Group, doc: Diagram, selected = '') {
     object.userData.signature = key;
     group.add(object);
   }
-  for (const n of doc.shapes) update(n.id, [n, doc.view.labels], () => shapeObject(n, doc.view.labels));
+  for (const n of doc.shapes)
+    update(n.id, shapeSignature(n, doc.view.labels), () => shapeObject(n, doc.view.labels));
   for (const link of doc.links) {
     const a = nodes.get(link.from)!,
       b = nodes.get(link.to)!;

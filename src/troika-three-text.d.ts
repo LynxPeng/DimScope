@@ -11,7 +11,6 @@ declare module 'troika-three-text' {
     whiteSpace: 'nowrap';
     gpuAccelerateSDF: boolean;
     styleRanges: Record<number, { font: string }>;
-    textRenderInfo: { blockBounds: number[] } | null;
     sync(callback: (error?: Error) => void): void;
     dispose(): void;
   }

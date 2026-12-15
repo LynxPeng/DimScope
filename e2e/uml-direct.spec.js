@@ -89,3 +89,103 @@ test('double-click edits all class fields in a single undoable change and respec
   await canvas.dblclick();
   await expect(form.getByLabel('方法')).toHaveValue('+ forward()');
 });
+
+// Compare real glyph bounds at an unchanged camera zoom, including the drag preview.
+async function ink(page) {
+  return page.locator('#stage canvas').evaluate((canvas) => {
+    const box = canvas.getBoundingClientRect();
+    const point = (dir) => {
+      const grip = document.querySelector('[data-grip="' + dir + '"]').getBoundingClientRect();
+      return [grip.left + grip.width / 2 - box.left, grip.top + grip.height / 2 - box.top];
+    };
+    const [left, top] = point('nw'),
+      [right, bottom] = point('se');
+    const w = Math.round(right - left),
+      h = Math.round(bottom - top);
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(canvas, -left, -top, box.width, box.height);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const red = (x, y) => data[(y * w + x) * 4];
+    let header = 10;
+    while (header < h && red(w - 14, header) < 160) header++;
+    function bounds(y0, y1, match) {
+      let l = w,
+        r = 0,
+        t = h,
+        b = 0;
+      for (let y = y0; y < y1; y++)
+        for (let x = 10; x < w - 10; x++)
+          if (match(red(x, y))) {
+            l = Math.min(x, l);
+            r = Math.max(x, r);
+            t = Math.min(y, t);
+            b = Math.max(y, b);
+          }
+      return [l, t, r - l, b - t];
+    }
+    return [header, ...bounds(10, header - 3, (r) => r > 210), ...bounds(header + 5, h - 10, (r) => r < 115)];
+  });
+}
+test('resizing changes the UML frame without stretching title or members', async ({ page }) => {
+  await expect.poll(async () => (await ink(page))[3]).toBeGreaterThan(60);
+  const original = await ink(page);
+  async function unchanged() {
+    await expect
+      .poll(async () => Math.max(...(await ink(page)).map((v, i) => Math.abs(v - original[i]))))
+      .toBeLessThanOrEqual(3);
+  }
+  for (const [direction, dx, dy] of [
+    ['e', -0.5, 0],
+    ['s', 0, 0.06],
+    ['se', 0.07, 0.07],
+  ]) {
+    const p = await center(grip(page, direction)),
+      a = await center(grip(page, 'nw')),
+      b = await center(grip(page, 'se'));
+    await page.mouse.move(p.x, p.y);
+    await page.mouse.down();
+    await page.mouse.move(p.x + (b.x - a.x) * dx, p.y + (b.y - a.y) * dy, { steps: 3 });
+    await unchanged();
+    await page.mouse.up();
+    await unchanged();
+  }
+  expect(await value(page, 'size:0')).toBeLessThan(4);
+  expect(await value(page, 'size:2')).toBeGreaterThan(4);
+});
+
+test('numeric frame edits reveal extra rows and preserve the full text after reopening', async ({ page }) => {
+  const title = '订单ServiceController';
+  const attributes = Array.from({ length: 9 }, (_, i) => '+ member' + i + ': string').join('\n');
+  const canvas = page.locator('#stage canvas');
+  await canvas.dblclick();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('类名').fill(title);
+  await form.getByLabel('属性').fill(attributes);
+  await form.getByLabel('属性').press('Control+Enter');
+  async function dimension(axis, value) {
+    const input = page.locator('[data-field="size:' + axis + '"]');
+    await input.fill(String(value));
+    await input.press('Tab');
+  }
+  await dimension(0, 3);
+  await dimension(2, 2.2);
+  await expect.poll(async () => (await ink(page))[3]).toBeGreaterThan(60);
+  const compact = await ink(page);
+  await dimension(2, 4);
+  await expect.poll(async () => (await ink(page))[8]).toBeGreaterThan(compact[8] + 100);
+  await dimension(0, 6.4);
+  await expect.poll(async () => (await ink(page))[3]).toBeGreaterThan(compact[3] + 100);
+  expect(Math.abs((await ink(page))[4] - compact[4])).toBeLessThanOrEqual(3);
+  await page.locator('#angle').focus();
+  await page.keyboard.press('Control+z');
+  expect(await value(page, 'size:0')).toBe(3);
+  await expect(page.locator('#sync')).toHaveText('草稿已保存');
+  await page.reload();
+  await page.locator('.row button').first().click();
+  await canvas.dblclick();
+  await expect(form.getByLabel('类名')).toHaveValue(title);
+  await expect(form.getByLabel('属性')).toHaveValue(attributes);
+});

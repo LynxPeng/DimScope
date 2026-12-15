@@ -1,4 +1,4 @@
-import { VectorPanel } from '../vector-text';
+import { VectorPanel, fitLine } from '../vector-text';
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { makeShape } from './diagram.ts';
@@ -53,49 +53,70 @@ function array(shape: Shape, count: number, isRack = false) {
   }
   return group;
 }
-export function caption(text: string, color = '#233950', background = true) {
-  const width = Math.min(
-    1280,
-    Math.max(
-      140,
-      Array.from(text.slice(0, 50)).reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 44 : 26), 50),
-    ),
-  );
+export function caption(text: string, color = '#233950') {
+  const { width: ink, value } = fitLine(text, 'bold', 40, 1252);
+  const width = Math.max(140, Math.ceil(ink) + 28);
   const panel = new VectorPanel(width, 74);
-  if (background) {
-    panel.rect(0, 0, width, 74, '#ced9e7', 0, 16);
-    panel.rect(2, 2, width - 4, 70, '#ffffff', 0.001, 14);
-  }
-  panel.text(text, width / 2, 51, 40, color, width - 28, 'bold', 'center');
+  panel.rect(0, 0, width, 74, '#ced9e7', 0, 16);
+  panel.rect(2, 2, width - 4, 70, '#ffffff', 0.001, 14);
+  panel.text(value, width / 2, 51, 40, color, 1252, 'bold', 'center');
   const label = panel.mesh({ transparent: true, depthWrite: false }, true);
   label.scale.set(width / 110, 74 / 110, 1);
   label.renderOrder = 5;
   return label;
 }
-function card(n: Shape) {
-  const [w, h, d] = n.size,
-    body = block(w, h, d, n.color);
-  const panel = new VectorPanel(768, 480);
-  panel.rect(0, 0, 768, 100, n.color);
-  panel.rect(0, 100, 768, 380, '#ffffff');
-  panel.text(n.name, 26, 68, 50, '#ffffff', 712, 'bold');
-  let y = 116;
-  for (const key of ['attributes', 'methods']) {
-    panel.rect(0, y - 16, 768, 3, '#d1dce9', 0.001);
-    for (const line of String(n.data[key] || '')
-      .split('\n')
-      .filter(Boolean)) {
-      if (y >= 410) {
-        panel.text('…', 24, 453, 36, '#273951', 716, 'mono');
-        break;
-      }
-      panel.text(line, 24, y + 30, 36, '#273951', 716, 'mono');
-      y += 46;
+
+// Dimensions are in diagram units. The frame controls the available width
+// and number of visible rows, never the size of a glyph or a divider.
+const umlStyle = {
+  border: 0.025,
+  inset: 0.2,
+  header: 0.825,
+  title: 0.4125,
+  member: 0.297,
+  row: 0.38,
+  gap: 0.08,
+  rule: 0.025,
+};
+function classFace(n: Shape) {
+  const { border, inset, header, title, member, row, gap, rule } = umlStyle;
+  const [w, , d] = n.size;
+  const rim = Math.min(border, w / 4, d / 4);
+  const width = w - 2 * rim,
+    height = d - 2 * rim;
+  const panel = new VectorPanel(width, height);
+  const head = Math.min(header, height);
+  const room = width - 2 * inset;
+  panel.rect(0, 0, width, head, n.color);
+  if (height > head) panel.rect(0, head, width, height - head, '#ffffff');
+  if (head >= title * 1.12) panel.text(n.name, inset, head / 2 + title * 0.36, title, '#ffffff', room, 'bold');
+  const sections = ['attributes', 'methods'].map((key) =>
+    String(n.data[key] || '')
+      .split(/\r?\n/)
+      .filter((line) => line.trim()),
+  );
+  let y = head;
+  for (const [index, lines] of sections.entries()) {
+    if (y + rule > height) break;
+    panel.rect(0, y, width, rule, '#d1dce9', 0.001);
+    y += gap;
+    for (const [i, line] of lines.entries()) {
+      if (y + row > height) return panel;
+      const sameSection = i + 1 < lines.length;
+      const hasMore = sameSection || !!sections[index + 1]?.length;
+      const truncated = hasMore && y + 2 * row + (sameSection ? 0 : 2 * gap) > height;
+      panel.text(truncated ? '…' : line, inset, y + member, member, '#273951', room, 'mono');
+      if (truncated) return panel;
+      y += row;
     }
-    y += 20;
+    y += gap;
   }
-  const face = panel.mesh();
-  face.scale.set(w * 0.99, d * 0.99, 1);
+  return panel;
+}
+function card(n: Shape) {
+  const [w, h, d] = n.size;
+  const body = block(w, h, d, n.color);
+  const face = classFace(n).worldMesh();
   face.rotation.x = -Math.PI / 2;
   face.position.y = h / 2 + 0.012;
   body.add(face);
@@ -138,8 +159,13 @@ registerShape('text', {
   color: palette[7],
   label: false,
   draw: (n) => {
-    const text = caption(n.name, n.color, false);
-    text.scale.set(n.size[0], n.size[1], 1);
+    const [width, height] = n.size;
+    const panel = new VectorPanel(width, height);
+    const size = 0.42;
+    if (height >= size * 1.12)
+      panel.text(n.name, width / 2, height / 2 + size * 0.36, size, n.color, width, 'bold', 'center');
+    const text = panel.worldMesh({ transparent: true, depthWrite: false }, true);
+    text.renderOrder = 5;
     return text;
   },
 });

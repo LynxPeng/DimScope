@@ -108,7 +108,7 @@ function refresh(keepFields = false) {
         ? '点击目标图形完成连接 · Esc 取消'
         : '点击起点图形'
       : current && 'size' in current && catalog.get(current.kind)?.resizePlane && tool === 'select'
-        ? '双击编辑内容 · 拖角等比缩放 · 拖边调整宽度或纵深'
+        ? '双击编辑内容 · 拖角等比调整框大小 · 拖边调整宽度或纵深 · 字号不变'
         : doc.shapes.length
           ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
           : '从左侧拖入图形，或通过“文件”导入项目';

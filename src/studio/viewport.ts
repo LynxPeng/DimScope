@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { installPanelText } from '../vector-text';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { angles, dispose, fit, populate, scene, linkObject } from './scene.ts';
+import { angles, dispose, fit, populate, scene, linkObject, resizeObject } from './scene.ts';
 import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
 import { catalog } from './catalog.ts';
 import { ResizeHandles } from './resize.ts';
@@ -61,7 +61,7 @@ export class Viewport {
       (n) => {
         const original = this.doc.shapes.find((s) => s.id === n.id);
         if (!original || original === n) this.draw(this.doc, this.selected);
-        else this.preview(original, n);
+        else this.preview(original, n, 'resize');
       },
       actions.transform,
     );
@@ -179,14 +179,19 @@ export class Viewport {
     drag.value = this.snap(drag.origin.clone().add(delta));
     if (!e.shiftKey && Math.abs(normal.y) > 0.15) drag.value[1] = node.position[1];
     this.handles.show();
-    this.preview(node, { ...node, position: drag.value });
+    this.preview(node, { ...node, position: drag.value }, 'move');
   };
-  private preview(node: Shape, next: Shape) {
+  private preview(node: Shape, next: Shape, action: 'move' | 'resize') {
     const objects = new Map(this.content.children.map((o) => [o.userData.id, o]));
     const moving = objects.get(node.id)!;
-    delete moving.userData.signature;
-    moving.position.fromArray(next.position);
-    moving.scale.set(next.size[0] / node.size[0], 1, next.size[2] / node.size[2]);
+    if (action === 'resize') {
+      this.content.remove(moving);
+      dispose(moving);
+      this.content.add(resizeObject(next, this.doc.view.labels));
+    } else {
+      delete moving.userData.signature;
+      moving.position.fromArray(next.position);
+    }
     const nodes = new Map(this.doc.shapes.map((n) => [n.id, n]));
     nodes.set(node.id, next);
     for (const link of this.doc.links)

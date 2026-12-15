@@ -62,7 +62,11 @@ export class ResizeHandles {
       button.tabIndex = -1;
       button.dataset.grip = grip;
       button.title =
-        grip.length === 2 ? '拖动等比缩放' : grip === 'e' || grip === 'w' ? '拖动调整宽度' : '拖动调整纵深';
+        grip.length === 2
+          ? '等比调整框大小，保持字号'
+          : grip === 'e' || grip === 'w'
+            ? '拖动调整宽度'
+            : '拖动调整纵深';
       button.onpointerdown = (e) => this.begin(e, grip, button);
       button.onpointermove = (e) => this.move(e);
       button.onpointerup = (e) => this.end(e);

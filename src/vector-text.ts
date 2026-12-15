@@ -77,7 +77,6 @@ type Line = {
   baseline: number;
   size: number;
   fill: string;
-  maxWidth: number;
   face: Face;
   align: 'left' | 'center' | 'right';
 };
@@ -86,6 +85,34 @@ function faceFor(ch: string, preferred: Face) {
   if (fonts[preferred].charToGlyphIndex(ch)) return preferred;
   if (fonts.normal.charToGlyphIndex(ch)) return 'normal';
   if (fonts.math.charToGlyphIndex(ch)) return 'math';
+}
+
+// Use advances, not glyph meshes, to lay out a line. Both renderers get the
+// same string and the same font size, even when the frame is too narrow.
+function advance(ch: string, face: Face) {
+  const found = faceFor(ch, face);
+  const font = fonts[found ?? 'math'];
+  return font.charToGlyph(found ? ch : '□').advanceWidth / font.unitsPerEm;
+}
+
+export function fitLine(text: string, face: Face, size: number, maxWidth: number) {
+  const letters: string[] = [];
+  let width = 0;
+  for (const raw of text) {
+    const ch = /\s/.test(raw) ? ' ' : raw;
+    const step = advance(ch, face) * size;
+    if (width + step > maxWidth || letters.length === 256) {
+      const dots = advance('…', face) * size;
+      if (dots > maxWidth) return { value: '', width: 0 };
+      while (letters.length && width + dots > maxWidth) width -= advance(letters.pop()!, face) * size;
+      letters.push('…');
+      width += dots;
+      break;
+    }
+    letters.push(ch);
+    width += step;
+  }
+  return { value: letters.join(''), width };
 }
 
 // Keep fallback runs local, including in a packaged app without a network.
@@ -153,11 +180,6 @@ class PanelText {
         console.warn('文字排版失败，改用字形轮廓', error);
         this.state = 'failed';
       } else {
-        this.rows.forEach((row, i) => {
-          const bounds = row.textRenderInfo?.blockBounds;
-          if (bounds && bounds[2] - bounds[0] > lines[i].maxWidth)
-            row.scale.x *= lines[i].maxWidth / (bounds[2] - bounds[0]);
-        });
         this.state = 'ready';
       }
       redraw?.();
@@ -183,6 +205,8 @@ export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
   private outline?: T.BufferGeometry;
   private readonly background: T.BufferGeometry;
   private close = false;
+  // The synchronous preview never queues Troika worker jobs for transient sizes.
+  resizing = false;
 
   constructor(
     geometry: T.BufferGeometry,
@@ -212,6 +236,7 @@ export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
       (pixels * this.panel.maxSize * Math.max(scale.x / this.panel.width, scale.y / this.panel.height)) / depth;
     // Hysteresis prevents repeated mode changes at the zoom boundary.
     this.close = em > (this.close ? 80 : 104);
+    exact ||= this.resizing;
     if (!exact && !this.close && !this.sdf) {
       this.sdf = new PanelText(this.panel.lines, this.panel.width, this.panel.height, this.material, redraw);
     }
@@ -323,32 +348,23 @@ export class VectorPanel {
     face: Face = 'normal',
     align: 'left' | 'center' | 'right' = 'left',
   ) {
-    let value = '';
-    let count = 0;
-    for (const ch of text) {
-      if (count++ === 256) {
-        value += '…';
-        break;
-      }
-      value += /\s/.test(ch) ? ' ' : ch;
-    }
+    const { value } = fitLine(text, face, size, maxWidth);
     if (!value.trim()) return;
-    this.lines.push({ text: value, x, baseline, size, fill, maxWidth, face, align });
+    this.lines.push({ text: value, x, baseline, size, fill, face, align });
     this.maxSize = Math.max(this.maxSize, size);
   }
-  private drawOutline({ text, x, baseline, size, fill, maxWidth, face, align }: Line) {
+  private drawOutline({ text, x, baseline, size, fill, face, align }: Line) {
     const glyphs = Array.from(text, (ch) => glyph(ch, face));
     const width = glyphs.reduce((sum, g) => sum + g.advance, 0);
     if (!width) return;
-    const scale = Math.min(size, maxWidth / width);
-    let pen = x - (align === 'center' ? 0.5 : align === 'right' ? 1 : 0) * scale * width;
+    let pen = x - (align === 'center' ? 0.5 : align === 'right' ? 1 : 0) * size * width;
     const color = new T.Color(fill);
     for (const g of glyphs) {
       const start = this.positions.length / 3;
       for (let i = 0; i < g.positions.length; i += 2)
-        this.point(pen + g.positions[i] * scale, baseline - g.positions[i + 1] * size, color, 0.003);
+        this.point(pen + g.positions[i] * size, baseline - g.positions[i + 1] * size, color, 0.003);
       for (const i of g.indices) this.indices.push(start + i);
-      pen += g.advance * scale;
+      pen += g.advance * size;
     }
   }
   outlines() {
@@ -368,6 +384,12 @@ export class VectorPanel {
     geometry.boundingBox = new T.Box3(new T.Vector3(-0.5, -0.5, 0), new T.Vector3(0.5, 0.5, 0.003));
     geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new T.Sphere());
     return geometry;
+  }
+  // In a resizable frame, one unit of type stays one world unit on both axes.
+  worldMesh(options: T.MeshBasicMaterialParameters = {}, billboard = false) {
+    const mesh = this.mesh(options, billboard);
+    mesh.scale.set(this.width, this.height, 1);
+    return mesh;
   }
   mesh(options: T.MeshBasicMaterialParameters = {}, billboard = false) {
     return new VectorMesh(
