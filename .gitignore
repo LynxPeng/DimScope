@@ -6,6 +6,7 @@ __pycache__/
 samples/tinydb/
 samples/requests/
 artifacts/
+release/
 .superpowers/
 *.log
 .env

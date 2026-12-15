@@ -38,6 +38,27 @@ class ServerTests(unittest.TestCase):
             self.request('/api/open', {'path': 'Z:/missing-uml-demo'})
         self.assertEqual(error.exception.code, 400)
 
+    def test_desktop_requires_token_and_uses_user_sample(self):
+        sample = Path(self.temp.name) / '桌面 样例'
+        sample.mkdir()
+        with create_server(0, database=sample / 'test.db', sample_path=sample, desktop_token='test') as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f'http://127.0.0.1:{server.server_port}/api/config'
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(url)
+                self.assertEqual(error.exception.code, 403)
+                request = urllib.request.Request(url, headers={'X-DimScope-Desktop': 'test'})
+                with urllib.request.urlopen(request) as response:
+                    config = json.load(response)
+                self.assertEqual(config['initialPath'], str(sample))
+                self.assertTrue(config['sampleAvailable'])
+                self.assertEqual(config['samplePath'], str(sample))
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_reject_cross_origin_local_file_access(self):
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.request('/api/open', {'path': '.'}, {'Origin': 'https://example.com'})

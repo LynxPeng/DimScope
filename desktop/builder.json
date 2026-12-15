@@ -1,0 +1,26 @@
+{
+  "appId": "com.lynxpeng.dimscope",
+  "productName": "DimScope",
+  "directories": { "output": "release" },
+  "files": ["desktop/main.cjs", "desktop/preload.cjs", "package.json", "!node_modules/**/*"],
+  "extraResources": [
+    { "from": "artifacts/desktop/DimScopeService", "to": "service" },
+    { "from": "artifacts/desktop/git", "to": "git" },
+    { "from": "artifacts/desktop/tinydb-811910c.zip", "to": "tinydb-811910c.zip" }
+  ],
+  "electronDist": "node_modules/electron/dist",
+  "npmRebuild": false,
+  "win": {
+    "icon": "desktop/icon.ico",
+    "target": ["nsis", "zip"],
+    "artifactName": "DimScope-${version}-win-${arch}.${ext}",
+    "signExecutable": false
+  },
+  "nsis": {
+    "artifactName": "DimScope-Setup-${version}-${arch}.${ext}",
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true
+  }
+}

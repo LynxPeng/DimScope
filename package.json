@@ -2,12 +2,21 @@
   "name": "dimscope",
   "version": "0.1.0",
   "private": true,
+  "productName": "DimScope",
+  "description": "Git 项目三维 UML 类图编辑与演化城市",
+  "author": "LynxPeng",
+  "main": "desktop/main.cjs",
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "desktop": "npm run build && electron .",
+    "desktop:prepare": "npm run build && install-electron && .conda\\python.exe desktop/build.py",
+    "desktop:pack": "npm run desktop:prepare && electron-builder --config desktop/builder.json --win --x64 --dir --publish never",
+    "desktop:build": "npm run desktop:prepare && electron-builder --config desktop/builder.json --win --x64 --publish never",
+    "desktop:test": "node desktop/smoke.mjs"
   },
   "dependencies": {
     "elkjs": "0.12.2",
@@ -16,6 +25,8 @@
   "devDependencies": {
     "@playwright/test": "^1.58.0",
     "@types/three": "^0.182.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.0"
   }

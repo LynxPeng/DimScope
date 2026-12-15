@@ -574,6 +574,22 @@ async function start() {
     $('search').addEventListener('input', updateFilter);
     ['neighbors', 'inheritance', 'references'].forEach(id => $(id).addEventListener('change', updateSceneFilter));
     const language = $<HTMLSelectElement>('language');
+    const desktop = (window as Window & { dimScope?: { chooseRepository(): Promise<string | null> } }).dimScope;
+    if (desktop) {
+      const input = $<HTMLInputElement>('repo-path');
+      const browse = document.createElement('button');
+      browse.id = 'browse-repo';
+      browse.type = 'button';
+      browse.textContent = '选择目录';
+      input.after(browse);
+      browse.onclick = async () => {
+        const path = await desktop.chooseRepository();
+        if (!path || path === input.value) return;
+        input.value = path;
+        $<HTMLInputElement>('scope').value = '';
+        language.value = 'auto';
+      };
+    }
     $('project-form').addEventListener('submit', e => {e.preventDefault(); openProject($<HTMLInputElement>('repo-path').value.trim(), $<HTMLInputElement>('scope').value.trim(), language.value as LanguageChoice);});
     $('sample').onclick = () => {$<HTMLInputElement>('repo-path').value = samplePath; $<HTMLInputElement>('scope').value = 'tinydb'; language.value = 'python'; openProject(samplePath, 'tinydb', 'python');};
     $('diagnostics-toggle').onclick = () => $<HTMLDialogElement>('diagnostics-dialog').showModal();

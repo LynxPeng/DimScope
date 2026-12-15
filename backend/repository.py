@@ -44,7 +44,11 @@ class Repository:
 
     def git(self, *args, input=None):
         try:
-            result = subprocess.run(['git', '-C', str(self.root), *args], input=input, stdout=subprocess.PIPE,
+            git = os.environ.get('DIMSCOPE_GIT', 'git')
+            # Do not let Git inherit the desktop service's lifetime pipe on Windows.
+            result = subprocess.run([git, '-C', str(self.root), *args], input=input,
+                                    stdin=subprocess.DEVNULL if input is None else None, stdout=subprocess.PIPE,
+                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
                                     stderr=subprocess.PIPE, timeout=45,
                                     env={**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1'})
         except (FileNotFoundError, subprocess.TimeoutExpired) as exc:

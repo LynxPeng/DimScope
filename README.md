@@ -10,7 +10,7 @@
 
 </div>
 
-[快速启动](#快速启动) · [如何看图](#如何看图) · [模型分层](#可选模型架构分层) · [开发与检查](#开发与检查)
+[Windows 桌面版](#windows-桌面版) · [快速启动](#快速启动) · [如何看图](#如何看图) · [模型分层](#可选模型架构分层) · [开发与检查](#开发与检查)
 
 ![Requests 项目的三维类图：模块在不同高度展开，跨层关系直接连接类框](docs/images/overview.png)
 
@@ -33,6 +33,28 @@ DimScope 是面向开发者的本地可视化工具。它从 Git 提交中的 Py
 | 固定布局 | 缓存坐标和路径；刷新、筛选、缩放和方向切换不反复计算 |
 | 可选架构分析 | LangGraph 按需读取源码，生成整套模块分层方案，预览确认后应用 |
 | 演化城市 | 顶栏「演化城市」切换代码城市视图：建筑=类、街区=包/模块，时间线播放提交演化，颜色/线框/透明表达时间维 |
+
+## Windows 桌面版
+
+Windows x64 用户可以运行 `DimScope-Setup-*-x64.exe` 安装，或将 `DimScope-*-win-x64.zip` **完整解压**后双击 `DimScope.exe`。保留同目录下的文件和 `resources` 文件夹。无需另装 Python、Git、Node.js 或浏览器，显卡需要支持 WebGL 2。当前本地构建没有代码签名。
+
+启动后可直接体验 TinyDB 样例。点击“选择目录”选中本地 Git 仓库根目录，按需填写源码目录，再点“打开项目”。类图编辑、提交历史与演化城市均可离线使用。关闭窗口会一并退出本地服务。
+
+桌面版在 `%APPDATA%\DimScope` 下保存类图草稿、缓存和 `architecture.db`，与浏览器版各自独立。如需[模型分层](#可选模型架构分层)，参考 [配置示例](.env.example) 在此目录创建 `.env` 并重启应用。构建时不会复制项目根目录的 `.env` 或数据库。
+
+### 从源码打包
+
+在 Windows x64 上完成下方[依赖安装](#1-获取代码并安装依赖)，然后在仓库根目录运行：
+
+```powershell
+.\.conda\python.exe -m pip install -r desktop/requirements.txt
+npm run desktop:build
+npm run desktop:test
+```
+
+安装包、免安装 ZIP 和可直接运行的 `win-unpacked` 目录输出到 `release/`。只生成目录可运行 `npm run desktop:pack`。开发时可先获取下方的 TinyDB 样例，再用 `npm run desktop` 启动。
+
+首次打包需要联网下载 Electron、构建工具和校验过 SHA-256 的 [MinGit](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)。样例取自 [TinyDB 的固定提交](https://github.com/msiemens/tinydb/tree/811910ccf6eeb84a76bf5fdd8ce36800737edf22) 及其浅层历史（深度 24），优先从本地 `samples/tinydb` 读取。MinGit 和样例分别保留上游的 `LICENSE.txt` 与 `LICENSE`。
 
 ## 快速启动
 

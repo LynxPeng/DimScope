@@ -30,7 +30,7 @@ DEMO_VERSIONS = [
 
 
 def create_server(port=8765, repository=None, scope='', database=None, model_config=None, model_factory=None,
-                  language='auto'):
+                  language='auto', *, sample_path=SAMPLE, desktop_token=None):
     repositories = {}
     lock = threading.Lock()
     config = model_config or ModelConfig.load()
@@ -89,6 +89,9 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
                 self.close_connection = True
 
         def trusted_request(self):
+            if desktop_token and self.headers.get('X-DimScope-Desktop') != desktop_token:
+                self.respond(403, {'error': '请从 DimScope 桌面应用发起请求。'})
+                return False
             port_ = self.server.server_port
             hosts = {f'127.0.0.1:{port_}', f'localhost:{port_}'}
             origins = {f'http://{host}' for host in hosts} | {'http://127.0.0.1:5173', 'http://localhost:5173'}
@@ -178,7 +181,9 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
             url = urlsplit(self.path)
             try:
                 if url.path == '/api/config':
-                    self.respond(200, {'samplePath': str(SAMPLE), 'sampleAvailable': SAMPLE.is_dir(), 'initialPath': repository or str(SAMPLE), 'initialScope': scope if repository else 'tinydb', 'initialLanguage': language if repository else 'python', 'versions': [], 'model': config.public()})
+                    self.respond(200, {'samplePath': str(sample_path), 'sampleAvailable': sample_path.is_dir(),
+                                       'initialPath': repository or str(sample_path), 'initialScope': scope if repository else 'tinydb',
+                                       'initialLanguage': language if repository else 'python', 'versions': [], 'model': config.public()})
                 elif url.path == '/api/graph':
                     params = parse_qs(url.query)
                     session = get_session(params.get('repo', [''])[0])
