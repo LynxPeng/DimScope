@@ -60,3 +60,45 @@ test('a failed first city load returns to the current UML', async ({ page }) => 
   await expect(page.locator('#current-commit')).toBeVisible();
   await expect(page.locator('#current-commit')).toHaveText(commit);
 });
+
+test('city playback keeps UML edits separate and restores the editable draft', async ({ page }) => {
+  const classes = Number(await page.locator('#class-count').innerText());
+  await page.locator('#edit-diagram').click();
+  await page.locator('#add-class').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('类名', { exact: true }).fill('LocalDraft');
+  await dialog.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(page.locator('#inspector h2')).toHaveText('LocalDraft');
+  await page.locator('#city-toggle').click();
+  await expect(page.locator('#cv-alive')).toHaveText(String(classes));
+  await page.locator('#cv-prev').click();
+  await page.locator('#city-toggle').click();
+  await expect(page.locator('#edit-diagram')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#class-count')).toHaveText(String(classes + 1));
+  await expect(page.locator('#inspector h2')).toHaveText('LocalDraft');
+  await page.locator('#edit-content').click();
+  await expect(dialog.getByLabel('类名', { exact: true })).toHaveValue('LocalDraft');
+});
+
+test('selecting a commit in city mode leaves UML planes visible and interactive', async ({ page }) => {
+  await page.locator('#edit-diagram').click();
+  await page.locator('#city-toggle').click();
+  await expect(page.locator('#cv-loader')).toHaveCSS('pointer-events', 'none');
+  await page.locator('#history-toggle').click();
+  const previous = page.locator('.history-commit').nth(1);
+  const sha = await previous.getAttribute('data-sha');
+  await previous.click();
+  await expect(page.locator('#current-commit')).toHaveAttribute('data-sha', sha);
+  await page.locator('#city-toggle').click();
+  await page.locator('#history-toggle').click();
+  const viewport = page.locator('#viewport');
+  const box = await viewport.locator('canvas').boundingBox();
+  for (const y of [0.35, 0.5, 0.65, 0.8]) {
+    for (const x of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+      await page.mouse.move(box.x + box.width * x, box.y + box.height * y);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (await viewport.getAttribute('data-hover-layer') !== 'none') return;
+    }
+  }
+  throw new Error('No UML plane can be picked after leaving the city');
+});

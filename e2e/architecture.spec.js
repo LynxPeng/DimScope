@@ -366,6 +366,138 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
   return ()=>analyzes;
 }
 
+test('selects and drags a package directly on the canvas',async({page})=>{
+  await fixture(page);await page.goto('/');
+  await page.locator('#edit-diagram').click();await page.locator('#front').click();
+  const box=await page.locator('#viewport canvas').boundingBox();
+  let hit;
+  for(const y of [.1,.9,.15,.85,.05,.95,.42,.3,.6,.5,.7,.2,.8]){
+    for(const x of [.5,.42,.58,.35,.65,.25,.75,.15,.85,.05,.95]){
+      const p={x:box.x+box.width*x,y:box.y+box.height*y};
+      await page.mouse.click(p.x,p.y);
+      if(await page.locator('#clear-package').count()){hit=p;break;}
+    }
+    if(hit)break;
+  }
+  expect(hit).toBeTruthy();
+  const name=await page.locator('#inspector h2').innerText();
+  await page.mouse.move(hit.x,hit.y);await page.mouse.down();
+  await page.mouse.move(hit.x+48,hit.y+24,{steps:6});await page.mouse.up();
+  await expect(page.locator('#status')).toHaveText('包位置已保存');
+  await expect(page.locator('#inspector h2')).toHaveText(name);
+  const offsets=await page.evaluate(()=>JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>k.endsWith(':packages')))));
+  expect(Math.hypot(offsets[0][1].x,offsets[0][1].z)).toBeGreaterThan(0);
+});
+
+test('package editor persists a translation and resize and restores its original box',async({page})=>{
+  await fixture(page);await page.goto('/');
+  const open=async()=>{
+    await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+    await page.locator('#search').fill('JSONStorage');
+    await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+    await page.getByRole('button',{name:'调整包布局'}).click();
+  };
+  await open();
+  const d=page.getByRole('dialog'),x=d.getByLabel('中心 X'),w=d.getByLabel('宽度');
+  const original=Number(await x.inputValue()),width=Number(await w.inputValue());
+  await x.fill(String(original+5));await w.fill(String(width+6));
+  await d.getByRole('button',{name:'应用',exact:true}).click();
+  await expect(page.locator('#status')).toHaveText('包布局已保存');
+  await page.reload();await open();
+  expect(Number(await x.inputValue())).toBeCloseTo(original+5);
+  expect(Number(await w.inputValue())).toBeCloseTo(width+6);
+  await d.getByRole('button',{name:'恢复自动布局'}).click();
+  await page.getByRole('button',{name:'调整包布局'}).click();
+  expect(Number(await x.inputValue())).toBeCloseTo(original);
+  expect(Number(await w.inputValue())).toBeCloseTo(width);
+});
+
+test('structure editor persists classes and relations and restores parsed structure',async({page})=>{
+  await fixture(page);await page.goto('/');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  await button('编辑类图').click();
+  const count=async id=>Number(await page.locator(id).innerText());
+  const classes=await count('#class-count'),edges=await count('#edge-count');
+  await button('添加类').click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByLabel('类名',{exact:true}).fill('CacheAdapter');
+  await dialog.getByRole('button',{name:'添加',exact:true}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('CacheAdapter');
+  await expect(page.locator('#class-count')).toHaveText(String(classes+1));
+  async function connect(){
+    await button('添加关系').click();
+    await dialog.getByRole('combobox',{name:'目标类',exact:true}).selectOption({label:'tinydb.storages.JSONStorage'});
+    await dialog.getByRole('button',{name:'添加',exact:true}).click();
+    await expect(page.locator('#edge-count')).toHaveText(String(edges+1));
+  }
+  await connect();
+  await page.reload();await expect(page.locator('#edge-count')).toHaveText(String(edges+1));
+  await button('编辑类图').click();
+  await page.locator('#search').fill('CacheAdapter');await button('CacheAdapter').click();
+  await expect(page.locator('.relation')).toContainText('手动添加');
+  await button('删除关系').click();
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+  await connect();
+  page.on('dialog',d=>d.accept());
+  await button('删除类').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes));
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+  await page.locator('#search').fill('JSONStorage');await button('JSONStorage').click();
+  await button('删除类').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes-1));
+  await button('恢复源码结构').click();
+  await expect(page.locator('#class-count')).toHaveText(String(classes));
+  await expect(page.locator('#edge-count')).toHaveText(String(edges));
+});
+
+test('diagram editor saves member edits and a dragged card across reloads',async({page})=>{
+  await fixture(page);
+  await page.goto('/');
+  await expect(page.locator('#status')).toContainText('已就绪');
+  await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+  await page.locator('#search').fill('JSONStorage');
+  await page.getByRole('button',{name:'JSONStorage',exact:true}).click();
+  await page.getByRole('button',{name:'编辑内容'}).click();
+  const dialog=page.getByRole('dialog',{name:'编辑类框'});
+  await dialog.getByLabel('类名',{exact:true}).fill('EditedStorage');
+  const rows=dialog.locator('[data-members="methods"] .member-row');
+  const original=await rows.locator('input').evaluateAll(inputs=>inputs.map(i=>i.value));
+  await dialog.getByRole('button',{name:'添加属性'}).click();
+  await dialog.getByRole('textbox',{name:'属性名称与类型'}).last().fill('endpoint: str');
+  await rows.nth(1).locator('[draggable]').dragTo(rows.first());
+  await expect(rows.first().locator('input')).toHaveValue(original[1]);
+  await dialog.getByRole('button',{name:'保存内容'}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await page.getByRole('button',{name:'聚焦此类'}).click();
+  const canvas=page.locator('#viewport canvas'),box=await canvas.boundingBox();
+  const x=box.x+box.width/2,y=box.y+box.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();
+  await page.mouse.move(x+64,y+26,{steps:5});await page.mouse.up();
+  await expect(page.locator('#status')).toContainText('位置已保存');
+  await page.reload();await expect(page.locator('#status')).toContainText('已就绪');
+  await page.locator('#search').fill('EditedStorage');
+  await page.getByRole('button',{name:'EditedStorage',exact:true}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await expect(page.locator('#inspector')).toContainText('endpoint: str');
+  await page.getByRole('button',{name:'编辑类图',exact:true}).click();
+  await page.getByRole('button',{name:'编辑内容'}).click();
+  await expect(rows.first().locator('input')).toHaveValue(original[1]);
+  await dialog.getByLabel('类名',{exact:true}).fill('discard me');
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
+  await page.locator('#spatial-layout').click();
+  await expect(page.locator('#viewport')).toHaveAttribute('data-layout-mode','spatial');
+  await expect(page.locator('#inspector h2')).toHaveText('EditedStorage');
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeDisabled();
+  await page.locator('#planar-layout').click();
+  await expect(page.locator('#viewport')).toHaveAttribute('data-layout-mode','planar');
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeEnabled();
+  await page.getByRole('button',{name:'恢复自动位置'}).click();
+  await expect(page.getByRole('button',{name:'恢复自动位置'})).toBeDisabled();
+  await page.getByRole('button',{name:'恢复源码内容'}).click();
+  await expect(page.locator('#inspector h2')).toHaveText('JSONStorage');
+  await expect(page.locator('#inspector')).not.toContainText('endpoint: str');
+});
+
 test('initial commit renders with history collapsed, searches and focuses',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await fixture(page);await page.goto('/');

@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { ClassNode, Graph } from './types';
+import type { ClassNode, Graph, Edge } from './types';
 import {CARD_WIDTH, CARD_DEPTH} from './layout';
-import type {Board} from './layout';
+import {manualRoute} from './diagram-editor';
+import {CardDrag} from './card-drag';
+import type {Placement} from './diagram-editor';
+import type {Board,Point,ModuleGroup} from './layout';
 import {edgeKey} from './elk-layout';
 import type {PlaneLayout} from './elk-layout';
 import {displayRoute} from './layout-display';
@@ -12,6 +15,8 @@ import {OpacityTransitions,edgeHoverFactor} from './scene-opacity';
 const COLORS = ['#177f91', '#7359ac', '#bd7a2b', '#3e7cbb', '#b05f79', '#54865c'];
 const HOVER_MIN_POLAR_ANGLE = THREE.MathUtils.degToRad(30);
 
+type VisualEdge=Pick<Edge,'source'|'target'|'kind'>&{object:THREE.Group};
+
 export class ClassScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 1500);
@@ -19,12 +24,18 @@ export class ClassScene {
   readonly controls: OrbitControls;
   private content = new THREE.Group();
   private sprites = new Map<string, THREE.Sprite | THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
-  private edgeObjects: {object: THREE.Group; source: string; target: string; kind: string}[] = [];
+  private edgeObjects:VisualEdge[]=[];
+  private movingPackage?:ModuleGroup;
+  private members=new Set<string>();
+  private incident:VisualEdge[]=[];
+  private drag:CardDrag;
   private positions = new Map<string, THREE.Vector3>();
   private graph?: Graph;
   private layout?: PlaneLayout;
   private frame = 0;
   private observer: ResizeObserver;
+  private viewportVisible = false;
+  private pendingFit?: { front: boolean };
   private selected = '';
   private query = '';
   private onlyNeighbors = false;
@@ -49,7 +60,7 @@ export class ClassScene {
   private fpsStart = performance.now();
   private frames = 0;
 
-  constructor(private host: HTMLElement, private onSelect: (id: string) => void, private onLayerDoubleClick: (layer: number | null) => void, private onMetrics: (fps: number, calls: number) => void) {
+  constructor(private host: HTMLElement, private onSelect: (id: string) => void, private onLayerDoubleClick: (layer: number | null) => void, private onMetrics: (fps: number, calls: number) => void, onMove:(id:string,p:Placement)=>void,private onPackage:(id:string,delta?:Placement)=>void) {
     this.renderer = new THREE.WebGLRenderer({antialias: true, alpha: false});
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setClearColor('#eaf0f6');
@@ -75,9 +86,12 @@ export class ClassScene {
     this.observer = new ResizeObserver(() => {
       this.leaveHover();
       const {width, height} = this.host.getBoundingClientRect();
+      this.viewportVisible = width > 0 && height > 0;
+      if (!this.viewportVisible) return;
       this.renderer.setSize(width, height);
-      this.camera.aspect = width / Math.max(height, 1);
+      this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
+      if (this.pendingFit) this.fit(this.pendingFit.front);
     });
     this.observer.observe(this.host);
     this.renderer.domElement.addEventListener('pointermove',e=>{
@@ -101,7 +115,8 @@ export class ClassScene {
       this.primaryClicks=Math.min(2,this.primaryClicks+1);
       const ray=this.rayAt(this.canvasPointer(e));
       const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
-      if (hit) this.onSelect(hit.object.userData.id);
+      const box=this.hitPackage(ray,hit?.distance);
+      if(box)this.onPackage(box.block.ids[0]);else if(hit)this.onSelect(hit.object.userData.id);
     });
     this.renderer.domElement.addEventListener('dblclick', e => {
       // OrbitControls captures the pointer, so a native double-click may include a drag.
@@ -111,12 +126,86 @@ export class ClassScene {
       this.leaveHover();
       this.onLayerDoubleClick(layer);
     });
+    this.drag=new CardDrag(this.renderer.domElement,this.camera,e=>this.rayAt(this.canvasPointer(e)),ray=>{
+      const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
+      const box=this.hitPackage(ray,hit?.distance);
+      if(box){
+        const {block,center}=box;
+        this.movingPackage=block;this.members=new Set(block.ids);
+        this.incident=this.edgeObjects.filter(e=>this.members.has(e.source)||this.members.has(e.target));
+        this.onPackage(block.ids[0]);
+        return {id:block.ids[0],center};
+      }
+      if(!hit)return;
+      const id=String(hit.object.userData.id);
+      this.incident=this.edgeObjects.filter(edge=>edge.source===id||edge.target===id);
+      return {id,center:this.positions.get(id)!};
+    },locked=>{
+      this.primaryClicks=0;this.down=null;this.leaveHover();this.controls.enabled=!locked;
+      this.host.dataset.dragging=String(locked);
+    },(id,p)=>{
+      if(this.movingPackage){this.previewPackage(this.movingPackage,p);return;}
+      const point={...this.layout!.positions.get(id)!,...p},sprite=this.sprites.get(id)!;
+      sprite.position.set(p.x,sprite.position.y,p.z);
+      const at=(key:string)=>key===id?point:this.layout!.positions.get(key)!;
+      for(const edge of this.incident)this.edgeGeometry(edge,manualRoute(at(edge.source),at(edge.target)));
+    },(id,p,cancelled)=>{
+      const block=this.movingPackage;
+      if(block){
+        if(p)this.previewPackage(block,block);
+        this.movingPackage=undefined;this.members.clear();this.incident=[];
+        if(!cancelled&&p)this.onPackage(id,{x:p.x-block.x,z:p.z-block.z});
+        return;
+      }
+      this.incident=[];
+      if(cancelled){if(p)this.applyPlacement(this.layout!,id);return;}
+      if(p)onMove(id,p);
+      this.onSelect(id);
+    });
     this.animate();
+  }
+
+  private hitPackage(ray:THREE.Raycaster,cardDistance=Infinity){
+    let nearest=cardDistance,best:{block:ModuleGroup;center:THREE.Vector3}|undefined;
+    const point=new THREE.Vector3();
+    for(const board of this.boards)if(this.includesLayer(board.layer)){
+      for(const block of board.modules){
+        const y=block.y??board.y;
+        if(!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-y),point))continue;
+        if(Math.abs(point.x-block.x)>block.width/2||Math.abs(point.z-block.z)>block.depth/2)continue;
+        const d=ray.ray.origin.distanceTo(point);
+        if(d+.12<nearest){nearest=d;best={block,center:new THREE.Vector3(block.x,y,block.z)};}
+      }
+    }
+    return best;
+  }
+  private previewPackage(block:ModuleGroup,p:Placement){
+    const dx=p.x-block.x,dz=p.z-block.z;
+    const layer=this.sprites.get(block.ids[0])!.userData.layer;
+    for(const obj of this.boardObjects.get(layer)!.children)if(obj.userData.packageId===block.ids[0]){
+      obj.position.x=obj.userData.homeX+dx;obj.position.z=obj.userData.homeZ+dz;
+    }
+    for(const id of block.ids){
+      const home=this.positions.get(id)!,sprite=this.sprites.get(id)!;
+      sprite.position.set(home.x+dx,home.y,home.z+dz);
+    }
+    const at=(id:string)=>{const home=this.layout!.positions.get(id)!;
+      return this.members.has(id)?{...home,x:home.x+dx,z:home.z+dz}:home;};
+    for(const e of this.incident){
+      if(this.members.has(e.source)&&this.members.has(e.target))e.object.position.set(dx,0,dz);
+      else this.edgeGeometry(e,dx||dz?manualRoute(at(e.source),at(e.target)):this.layout!.routes.get(edgeKey(e))!);
+    }
+  }
+  highlightPackage(id:string){
+    for(const board of this.boardObjects.values())for(const obj of board.children){
+      if(obj instanceof THREE.LineLoop&&obj.userData.packageId!==undefined)
+        obj.material.color.set(obj.userData.packageId===id?'#fa790d':obj.userData.normalColor);
+    }
   }
 
   private animate = () => {
     this.frame = requestAnimationFrame(this.animate);
-    if (document.hidden) return;
+    if (document.hidden || !this.viewportVisible) return;
     this.controls.update();
     if(this.hoverDirty&&!this.navigating){this.hoverDirty=false;this.updateHover();}
     this.opacityTransitions.update(performance.now());
@@ -132,9 +221,14 @@ export class ClassScene {
   private clear() {
     this.opacityTransitions.clear();
     this.hoveredLayer=null;this.host.dataset.hoverLayer='none';this.hoverLabel.hidden=true;this.hoverDirty=true;
+    this.disposeObjects(this.content);
+    this.content.clear(); this.sprites.clear(); this.edgeObjects = []; this.boardObjects.clear();
+  }
+
+  private disposeObjects(root:THREE.Object3D){
     const materials = new Set<THREE.Material>();
     const geometries = new Set<THREE.BufferGeometry>();
-    this.content.traverse(object => {
+    root.traverse(object => {
       if (object instanceof THREE.Sprite) materials.add(object.material);
       else if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
         geometries.add(object.geometry);
@@ -143,11 +237,10 @@ export class ClassScene {
     });
     materials.forEach(m => {const map = (m as THREE.SpriteMaterial).map; map?.dispose(); m.dispose();});
     geometries.forEach(g => g.dispose());
-    this.content.clear(); this.sprites.clear(); this.edgeObjects = []; this.boardObjects.clear();
   }
 
-  setGraph(graph: Graph, changes: Map<string, string>, reset: boolean, layout: PlaneLayout) {
-    this.clear();
+  setGraph(graph: Graph, changes: Map<string, string>, reset: boolean, layout: PlaneLayout,fitView=true) {
+    this.drag.cancel();this.clear();
     this.graph = graph; this.changes = changes;
     if (reset) {this.selected = ''; this.activeRange = null;}
     this.layout = layout;
@@ -168,29 +261,61 @@ export class ClassScene {
     for (const board of this.boards) {
       const group = this.drawBoard(board); this.content.add(group); this.boardObjects.set(board.layer, group);
     }
-    for (let index = 0; index < graph.edges.length; index++) {
-      const edge = graph.edges[index];
-      const points = displayRoute(layout.routes.get(edgeKey(edge))!,this.horizontal).map(p=>new THREE.Vector3(p.x,p.y,p.z));
-      const end = points.at(-1)!, before = points.at(-2)!;
-      const dir = end.clone().sub(before).normalize();
-      const group = new THREE.Group();
-      const generalization = edge.kind !== 'references';
-      const color = generalization ? '#7359ac' : '#177f91';
-      const geometry = new THREE.BufferGeometry().setFromPoints([...points.slice(0, -1), end.clone().addScaledVector(dir, -.45)]);
-      const material = edge.kind === 'inherits'
-        ? new THREE.LineBasicMaterial({color, transparent: true, opacity: .85})
-        : new THREE.LineDashedMaterial({color, dashSize: .18, gapSize: .12, transparent: true, opacity: .7});
-      const line = new THREE.Line(geometry, material); line.computeLineDistances(); group.add(line);
-      let side = new THREE.Vector3().crossVectors(dir, this.horizontal ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1)).normalize();
-      if (side.lengthSq() < .1) side = new THREE.Vector3(1, 0, 0);
-      const tail = end.clone().addScaledVector(dir, -.55);
-      const head = [tail.clone().addScaledVector(side, .24), end, tail.clone().addScaledVector(side, -.24)];
-      if (generalization) head.push(head[0]);
-      group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(head), new THREE.LineBasicMaterial({color, transparent: true, opacity: .9})));
-      this.content.add(group); this.edgeObjects.push({object: group, ...edge});
+    for(const edge of graph.edges){
+      const group=new THREE.Group(), color=edge.kind==='references'?'#177f91':'#7359ac';
+      const material=edge.kind==='inherits'?new THREE.LineBasicMaterial({color,transparent:true}):
+        new THREE.LineDashedMaterial({color,dashSize:.18,gapSize:.12,transparent:true});
+      group.add(new THREE.Line(new THREE.BufferGeometry(),material));
+      group.add(new THREE.Line(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color,transparent:true})));
+      const visual={object:group,...edge};
+      this.edgeGeometry(visual,layout.routes.get(edgeKey(edge))!);
+      this.content.add(group);this.edgeObjects.push(visual);
     }
     this.applyFilter();
-    if (reset || this.activeRange !== null) this.fit(this.isSinglePlane()&&!this.spatial);
+    if (fitView&&(reset || this.activeRange !== null)) this.fit(this.isSinglePlane()&&!this.spatial);
+  }
+
+  private edgeGeometry(edge:VisualEdge,route:Point[]){
+    const points=displayRoute(route,this.horizontal).map(p=>new THREE.Vector3(p.x,p.y,p.z));
+    const end=points.at(-1)!,dir=end.clone().sub(points.at(-2)!).normalize();
+    let side=new THREE.Vector3().crossVectors(dir,this.horizontal?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1)).normalize();
+    if(side.lengthSq()<.1)side=new THREE.Vector3(1,0,0);
+    const tail=end.clone().addScaledVector(dir,-.55);
+    const head=[tail.clone().addScaledVector(side,.24),end,tail.clone().addScaledVector(side,-.24)];
+    if(edge.kind!=='references')head.push(head[0]);
+    const [line,arrow]=edge.object.children as THREE.Line[];
+    line.geometry.dispose();arrow.geometry.dispose();
+    line.geometry=new THREE.BufferGeometry().setFromPoints([...points.slice(0,-1),end.clone().addScaledVector(dir,-.45)]);
+    arrow.geometry=new THREE.BufferGeometry().setFromPoints(head);
+    line.computeLineDistances();
+  }
+  setEditing(value:boolean){
+    this.drag.cancel();this.drag.enabled=value;
+    this.host.dataset.editing=String(value);
+  }
+  applyPlacement(layout:PlaneLayout,id:string){
+    const node=this.graph?.nodes.find(n=>n.id===id);
+    if(!node)return;
+    const point=layout.positions.get(id)!,position=this.positions.get(id)!;
+    position.set(point.x,point.y+(this.horizontal?0:CARD_DEPTH/2),point.z);
+    this.sprites.get(id)!.position.copy(position);
+    for(const edge of this.edgeObjects)if(edge.source===id||edge.target===id)
+      this.edgeGeometry(edge,layout.routes.get(edgeKey(edge))!);
+    const board=layout.boards.find(b=>b.layer===node.layer)!;
+    if(board!==this.boards.find(b=>b.layer===node.layer)){
+      const old=this.boardObjects.get(board.layer)!;this.content.remove(old);this.disposeObjects(old);
+      const group=this.drawBoard(board);this.content.add(group);this.boardObjects.set(board.layer,group);
+    }
+    this.layout=layout;this.boards=layout.boards;
+    this.applyFilter();
+  }
+  updateCard(graph:Graph,node:ClassNode){
+    this.graph=graph;
+    const old=this.sprites.get(node.id)!;
+    const modules=[...new Set(graph.nodes.map(n=>n.module))].sort();
+    const next=this.card(node,COLORS[modules.indexOf(node.module)%COLORS.length]);
+    next.position.copy(old.position);next.scale.copy(old.scale);next.userData={...old.userData};
+    this.content.remove(old);this.disposeObjects(old);this.content.add(next);this.sprites.set(node.id,next);this.applyFilter();
   }
 
   private drawBoard(board: Board) {
@@ -217,6 +342,7 @@ export class ClassScene {
     header.rotation.x=-Math.PI/2;header.position.set(x,y+.025,z-depth/2+1.05);group.add(header);
     const modules = [...new Set(this.graph!.nodes.map(n=>n.module))].sort();
     for (const block of board.modules) {
+      const start=group.children.length;
       const color=COLORS[modules.indexOf(block.module)%COLORS.length];
       const blockY=block.y??y;
       const left=block.x-block.width/2, right=block.x+block.width/2;
@@ -235,6 +361,9 @@ export class ClassScene {
       const texture=new THREE.CanvasTexture(labelCanvas);texture.colorSpace=THREE.SRGBColorSpace;
       const title=new THREE.Mesh(new THREE.PlaneGeometry(block.width-.6,.8),new THREE.MeshBasicMaterial({map:texture,transparent:true,side:THREE.DoubleSide,depthWrite:false}));
       title.rotation.x=-Math.PI/2;title.position.set(block.x,blockY+.03,top+.65);group.add(title);
+      for(const obj of group.children.slice(start)){
+        Object.assign(obj.userData,{packageId:block.ids[0],homeX:obj.position.x,homeZ:obj.position.z,normalColor:color});
+      }
     }
     const label=this.label(this.graph?.pendingLayer === layer ? '?' : `L${layer}`, '#3e6988');label.position.set(x-width/2-.8,y+.1,z+depth/2);label.scale.set(1.4,.7,1);group.add(label);
     group.traverse(object=>{
@@ -268,7 +397,7 @@ export class ClassScene {
     this.applyFilter();
   }
   private updateHover(){
-    if(!this.hoverPointer||!this.graph||this.controls.getPolarAngle()<=HOVER_MIN_POLAR_ANGLE){
+    if(this.drag.active||!this.hoverPointer||!this.graph||this.controls.getPolarAngle()<=HOVER_MIN_POLAR_ANGLE){
       this.setHoveredLayer(null);
       return;
     }
@@ -279,7 +408,8 @@ export class ClassScene {
     return new THREE.Vector2((event.clientX-box.left)/box.width*2-1,-(event.clientY-box.top)/box.height*2+1);
   }
   private rayAt(pointer:THREE.Vector2){
-    this.scene.updateMatrixWorld(true);this.camera.updateMatrixWorld();
+    if(!this.drag?.active)this.scene.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld();
     this.pickRay.setFromCamera(pointer,this.camera);
     return this.pickRay;
   }
@@ -300,7 +430,7 @@ export class ClassScene {
     this.host.dataset.layer=this.activeRange===null?'all':this.activeRange[0]===this.activeRange[1]?String(this.activeRange[0]):this.activeRange.join(':');
   }
   setLayerRange(range: LayerSelection, fit=true) {
-    this.setHoveredLayer(null);this.hoverDirty=true;
+    this.drag.cancel();this.setHoveredLayer(null);this.hoverDirty=true;
     this.activeRange = range;
     this.updateRangeAttribute();
     this.applyFilter(); if(fit)this.fit(this.isSinglePlane() && this.horizontal && !this.spatial);
@@ -358,7 +488,7 @@ export class ClassScene {
     this.host.dataset.orientation = horizontal ? 'horizontal' : 'upright';
   }
 
-  select(id: string) {this.selected = id; this.applyFilter();}
+  select(id: string) {this.highlightPackage('');this.selected = id; this.applyFilter();}
   filter(query: string, neighbors: boolean, inheritance: boolean, references: boolean) {
     this.query = query.toLowerCase(); this.onlyNeighbors = neighbors; this.showInheritance = inheritance; this.showReferences = references;
     this.applyFilter();
@@ -372,7 +502,7 @@ export class ClassScene {
       const sprite = this.sprites.get(node.id)!;
       const visible = this.includesLayer(node.layer) && (!this.onlyNeighbors || !this.selected || related.has(node.id));
       sprite.userData.filteredVisible=visible;
-      const matched = !this.query || node.id.toLowerCase().includes(this.query);
+      const matched = !this.query || node.id.toLowerCase().includes(this.query)||node.name.toLowerCase().includes(this.query)||node.module.toLowerCase().includes(this.query);
       const dimmed=this.hoveredLayer!==null&&node.layer!==this.hoveredLayer;
       const opacity=(matched && (!this.selected || related.has(node.id)) ? 1 : .25)*(dimmed ? .1 : 1);
       this.opacityTransitions.set(sprite,visible?opacity:0,visible&&!dimmed,now);
@@ -414,6 +544,12 @@ export class ClassScene {
     this.controls.update();
   }
   fit(front = false) {
+    // A revision can load while the city hides the UML viewport.
+    if (!this.viewportVisible) {
+      this.pendingFit = { front };
+      return;
+    }
+    this.pendingFit = undefined;
     if (!this.graph?.nodes.length) return;
     const boards = this.boards.filter(b => this.includesLayer(b.layer));
     if(!boards.length)return;
@@ -440,7 +576,7 @@ export class ClassScene {
     this.controls.target.copy(center); this.camera.position.copy(center).addScaledVector(direction, distance); this.controls.update();
   }
   dispose() {
-    window.removeEventListener('blur',this.leaveHover);this.hoverLabel.remove();
+    this.drag.dispose();window.removeEventListener('blur',this.leaveHover);this.hoverLabel.remove();
     cancelAnimationFrame(this.frame); this.observer.disconnect(); this.controls.dispose(); this.clear(); this.renderer.dispose(); this.renderer.domElement.remove();
   }
 }
