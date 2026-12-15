@@ -1,0 +1,506 @@
+import './studio.css';
+import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes } from './diagram';
+import type { Diagram, Vec } from './diagram';
+import { catalog, createShape, linkTypes } from './catalog';
+import { templates } from './templates';
+import { desktop, drafts, openFile, saveFile } from './files';
+import { projectImporter, samplePath } from './project';
+import { Viewport } from './viewport';
+import type { Tool } from './viewport';
+import { welcome, workspace, inspector, cmd, esc } from './ui';
+import { icon } from './icons';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const root = $('app');
+const modal = document.createElement('dialog'),
+  toast = document.createElement('div');
+toast.className = 'toast';
+toast.role = 'status';
+document.body.append(modal, toast);
+let editor: Editor | undefined, viewport: Viewport | undefined;
+let selected = '',
+  docId = '',
+  tool: Tool = 'select',
+  timer = 0;
+let saved: Promise<boolean> = Promise.resolve(true);
+let generation = 0;
+const empty = '<div class="empty">' + icon('Clock3', 24) + '<span>暂无最近编辑的图表</span></div>';
+
+function message(text: unknown) {
+  toast.textContent = text instanceof Error ? text.message : String(text);
+  toast.classList.add('visible');
+  clearTimeout(timer);
+  timer = window.setTimeout(() => toast.classList.remove('visible'), 3400);
+}
+function persist() {
+  const current = editor!.doc;
+  $('sync').textContent = '正在保存草稿…';
+  saved = drafts
+    .store(docId, current)
+    .then(() => {
+      if (editor?.doc === current) $('sync').textContent = '草稿已保存';
+      return true;
+    })
+    .catch(() => {
+      if (editor?.doc === current) $('sync').textContent = '保存失败，请另存文件';
+      return false;
+    });
+}
+async function safeToLeave() {
+  return (await saved) || confirm('本机草稿保存失败。确定要放弃未保存的修改吗？');
+}
+async function home() {
+  if (!(await safeToLeave())) return;
+  const ticket = ++generation;
+  viewport?.dispose();
+  viewport = undefined;
+  editor = undefined;
+  docId = '';
+  saved = Promise.resolve(true);
+  document.title = 'DimScope · 三维图表';
+  root.innerHTML = welcome();
+  try {
+    const recent = await drafts.list();
+    if (generation !== ticket) return;
+    $('recent').innerHTML = recent.length
+      ? recent
+          .map(
+            ({ id, doc, updated }) =>
+              '<div class="row"><button data-action="recent:' +
+              esc(id) +
+              '">' +
+              icon('File', 18) +
+              '<b>' +
+              esc(doc.title) +
+              '</b><span>' +
+              doc.shapes.length +
+              ' 个图形</span><time>' +
+              new Date(updated).toLocaleString('zh-CN', { hour12: false }) +
+              '</time></button>' +
+              cmd('forget:' + id, '删除本机草稿', 'Trash2', '', true) +
+              '</div>',
+          )
+          .join('')
+      : empty;
+  } catch {
+    $('recent').textContent = '无法读取本机草稿。仍可打开或保存图表文件。';
+  }
+}
+function assignTool(next: Tool) {
+  tool = next;
+  viewport?.mode(next, !!editor?.presenting);
+  for (const button of root.querySelectorAll<HTMLButtonElement>('.tools button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.action === next));
+  }
+}
+function refresh(keepFields = false) {
+  if (!editor || !viewport) return;
+  const { doc, presenting } = editor;
+  const all = [...doc.shapes, ...doc.links];
+  const current = all.find((o) => o.id === selected);
+  if (!current) selected = '';
+  document.title = doc.title + ' · DimScope';
+  $<HTMLInputElement>('title').value = doc.title;
+  $('stats').textContent = doc.shapes.length + ' 个图形　' + doc.links.length + ' 条连线';
+  $('hint').textContent =
+    tool === 'link'
+      ? selected
+        ? '点击目标图形完成连接 · Esc 取消'
+        : '点击起点图形'
+      : doc.shapes.length
+        ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
+        : '从左侧拖入图形，或通过“文件”导入项目';
+  $('objects').innerHTML =
+    all
+      .map(
+        (n) =>
+          '<button data-action="pick:' +
+          esc(n.id) +
+          '" aria-pressed="' +
+          (n.id === selected) +
+          '">' +
+          icon('from' in n ? 'Link2' : 'Box', 15) +
+          '<span>' +
+          esc(n.name || linkTypes.get(n.kind)?.title || n.kind) +
+          '</span></button>',
+      )
+      .join('') || '<p>暂无对象</p>';
+  if (!keepFields) $('inspector').innerHTML = inspector(doc, current);
+  for (const [command, disabled] of Object.entries({
+    undo: !editor.canUndo,
+    redo: !editor.canRedo,
+    recall: !doc.camera,
+    delete: !current,
+    copy: !current || 'from' in current,
+  })) {
+    root
+      .querySelectorAll<HTMLButtonElement>('[data-action="' + command + '"]')
+      .forEach((b) => (b.disabled = disabled));
+  }
+  viewport.draw(doc, presenting ? '' : selected);
+}
+function edit(change: (doc: Diagram) => void, keepFields = false) {
+  if (!editor || editor.presenting) return;
+  editor.edit(change);
+  refresh(keepFields);
+  persist();
+}
+function choose(id: string) {
+  if (!editor || editor.presenting) return;
+  if (tool === 'link' && id) {
+    if (!editor.doc.shapes.some((n) => n.id === id)) return;
+    if (selected && selected !== id) {
+      const from = selected;
+      assignTool('select');
+      edit((doc) => {
+        selected = connect(doc, from, id).id;
+      });
+      return;
+    }
+  }
+  selected = id;
+  refresh();
+}
+function insert(key: string, point?: Vec) {
+  if (!editor || editor.presenting || !catalog.has(key)) return;
+  const at = point ?? viewport!.center();
+  if (!point) {
+    const size = catalog.get(key)!.size;
+    for (const n of [...editor.doc.shapes].sort(
+      (a, b) => a.position[0] - a.size[0] / 2 - b.position[0] + b.size[0] / 2,
+    )) {
+      if (n.position.every((x, i) => Math.abs(x - at[i]) < (n.size[i] + size[i]) / 2 + 0.5))
+        at[0] = n.position[0] + (n.size[0] + size[0]) / 2 + 0.6;
+    }
+  }
+  const shape = createShape(key, at);
+  assignTool('select');
+  selected = shape.id;
+  edit((doc) => doc.shapes.push(shape));
+  if (!point) viewport!.fit();
+}
+async function open(doc: Diagram, id: string = uid()) {
+  if (!(await safeToLeave())) return;
+  ++generation;
+  viewport?.dispose();
+  selected = '';
+  docId = id;
+  root.innerHTML = workspace();
+  editor = new Editor(doc);
+  try {
+    viewport = new Viewport($('stage'), {
+      choose,
+      insert,
+      zoom: (n) => ($('zoom').textContent = n + '%'),
+      rotate: () => ($<HTMLSelectElement>('angle').value = 'free'),
+      move: (key, pos) => {
+        selected = key;
+        edit((d) => {
+          d.shapes.find((n) => n.id === key)!.position = pos;
+          resetRoutes(d, key);
+        });
+      },
+    });
+  } catch {
+    await home();
+    message('无法启动三维画布，请确认显卡支持 WebGL 2。');
+    return;
+  }
+  assignTool('select');
+  refresh();
+  persist();
+  const angle = doc.shapes.some((n) => n.kind === 'uml') ? 'top' : 'iso';
+  $<HTMLSelectElement>('angle').value = angle;
+  viewport.fit(angle);
+  if (doc.camera) {
+    viewport.recall(doc.camera);
+    $<HTMLSelectElement>('angle').value = 'free';
+  }
+}
+function dialog(title: string, content: string) {
+  modal.innerHTML =
+    '<div class="dialog-title">' + title + cmd('close', '关闭', 'X', '', true) + '</div>' + content;
+  modal.querySelector('button')!.onclick = () => modal.close();
+  modal.showModal();
+}
+function importProject() {
+  const controller = new AbortController();
+  modal.onclose = () => controller.abort();
+  dialog(
+    '导入 Git 项目',
+    '<form><p>读取当前提交的 Python 或 Java 类，生成一张独立的可编辑图表。</p>' +
+      '<label>仓库根目录<div class="path"><input name="path" required placeholder="本地 Git 仓库绝对路径" autocomplete="off">' +
+      (desktop ? '<button type="button" id="browse">选择目录</button>' : '') +
+      '</div></label>' +
+      '<label>源码目录<input name="scope" placeholder="可选，例如 src/main/java"></label>' +
+      '<label>语言<select name="language"><option value="auto">自动检测</option><option value="python">Python</option><option value="java">Java</option></select></label>' +
+      '<div role="alert"></div><div class="actions"><button type="button" id="sample">使用 TinyDB 样例</button><button class="primary" type="submit">导入图表</button></div></form>',
+  );
+  const form = modal.querySelector('form')!,
+    error = form.querySelector('[role=alert]')!;
+  const fail = (e: unknown) => (error.textContent = e instanceof Error ? e.message : String(e));
+  if (desktop)
+    $('browse').onclick = async () => {
+      try {
+        const path = await desktop!.chooseRepository();
+        if (path) {
+          form.reset();
+          form.path.value = path;
+        }
+      } catch (e) {
+        fail(e);
+      }
+    };
+  $('sample').onclick = async () => {
+    try {
+      form.path.value = await samplePath(controller.signal);
+      form.scope.value = 'tinydb';
+      form.language.value = 'python';
+    } catch (e) {
+      fail(e);
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    const options = {
+      path: form.path.value.trim(),
+      scope: form.scope.value.trim(),
+      language: form.language.value,
+    };
+    const submit = form.querySelector<HTMLButtonElement>('[type=submit]')!;
+    submit.textContent = '正在解析…';
+    for (const input of form.querySelectorAll<HTMLInputElement>('input,select,button')) input.disabled = true;
+    try {
+      const doc = await projectImporter.load(options, controller.signal);
+      if (!controller.signal.aborted && modal.open) {
+        modal.close();
+        await open(doc);
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      submit.textContent = '导入图表';
+      for (const input of form.querySelectorAll<HTMLInputElement>('input,select,button'))
+        input.disabled = false;
+    }
+  };
+}
+function present(value: boolean) {
+  if (!editor || editor.presenting === value) return;
+  editor.presenting = value;
+  root.classList.toggle('presenting', value);
+  assignTool(value ? 'orbit' : 'select');
+  refresh();
+}
+async function action(id: string) {
+  root.querySelectorAll('details[open]').forEach((el) => {
+    if (el.closest('nav')) el.removeAttribute('open');
+  });
+  const [command, key] = id.split(':');
+  if (editor?.presenting && !['exit', 'fit', 'in', 'out', 'iso', 'top', 'front', 'side'].includes(command))
+    return;
+  switch (command) {
+    case 'home':
+      return home();
+    case 'new':
+      return open(blank());
+    case 'open': {
+      const doc = await openFile();
+      if (doc) await open(doc);
+      return;
+    }
+    case 'template':
+      return open(templates.get(key)!());
+    case 'recent': {
+      const item = (await drafts.list()).find((d) => d.id === key);
+      if (item) return open(parseDiagram(JSON.stringify(item.doc)), key);
+      return;
+    }
+    case 'forget':
+      if (confirm('删除这份本机草稿？已保存的图表文件会保留。')) {
+        await drafts.forget(key);
+        await home();
+      }
+      return;
+    case 'import':
+      return importProject();
+    case 'project': {
+      if (!(await safeToLeave())) return;
+      sessionStorage.removeItem('studio:project');
+      const source = editor?.doc.data.project;
+      if (source) sessionStorage.setItem('studio:project', JSON.stringify(source));
+      location.assign('/?workspace=project');
+      return;
+    }
+    case 'help':
+      return dialog(
+        '操作指南',
+        '<section class="guide"><p>从图形库拖入图形，或点击添加。选中对象后在右侧编辑名称、颜色、坐标和尺寸。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>拖动空白处旋转，右键平移，滚轮缩放，Shift + 拖动图形调整高度。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
+      );
+  }
+  if (!editor || !viewport) return;
+  const current = editor,
+    doc = current.doc;
+  switch (command) {
+    case 'save':
+    case 'png':
+      if (await saveFile(doc, command === 'png' ? viewport.png() : undefined))
+        message(command === 'png' ? '已导出 PNG' : '图表已保存');
+      break;
+    case 'present':
+      present(true);
+      break;
+    case 'exit':
+      if (current.presenting) present(false);
+      else {
+        selected = '';
+        assignTool('select');
+        refresh();
+      }
+      break;
+    case 'undo':
+    case 'redo':
+      current.step(command === 'undo' ? -1 : 1);
+      refresh();
+      persist();
+      break;
+    case 'select':
+    case 'orbit':
+    case 'pan':
+    case 'link':
+      if (command === 'link') selected = '';
+      assignTool(command);
+      refresh();
+      break;
+    case 'pick':
+      choose(id.slice(5));
+      break;
+    case 'add':
+      insert(key);
+      break;
+    case 'delete':
+      if (selected) edit((d) => remove(d, selected));
+      break;
+    case 'copy': {
+      const node = doc.shapes.find((n) => n.id === selected);
+      if (node)
+        edit((d) => {
+          const copy = structuredClone(node);
+          selected = copy.id = uid();
+          copy.position[0] += copy.size[0] + 0.6;
+          copy.name += ' 副本';
+          d.shapes.push(copy);
+        });
+      viewport.fit();
+      break;
+    }
+    case 'color':
+      edit((d) => {
+        [...d.shapes, ...d.links].find((o) => o.id === selected)!.color = key;
+      });
+      break;
+    case 'background':
+      edit((d) => {
+        d.view.background = key;
+      });
+      break;
+    case 'in':
+    case 'out':
+      viewport.zoom(command === 'in' ? 1.25 : 0.8);
+      break;
+    case 'fit':
+      viewport.fit();
+      break;
+    case 'remember': {
+      const camera = viewport.pose();
+      edit((d) => {
+        d.camera = camera;
+      });
+      message('已保存为图表打开时的视角');
+      break;
+    }
+    case 'recall':
+      if (doc.camera) {
+        viewport.recall(doc.camera);
+        $<HTMLSelectElement>('angle').value = 'free';
+      }
+      break;
+    case 'top':
+    case 'front':
+    case 'side':
+    case 'iso':
+      $<HTMLSelectElement>('angle').value = command;
+      viewport.fit(command);
+      break;
+  }
+}
+function run(id: string) {
+  action(id).catch(message);
+}
+root.addEventListener('click', (e) => {
+  const el = e.target as Element;
+  root.querySelectorAll('nav details[open]').forEach((d) => {
+    if (!d.contains(el)) d.removeAttribute('open');
+  });
+  const command = el.closest<HTMLElement>('[data-action]')?.dataset.action;
+  if (command) run(command);
+});
+root.addEventListener('dragstart', (e) => {
+  const id = (e.target as Element).closest<HTMLElement>('[draggable=true]')?.dataset.action;
+  if (id?.startsWith('add:')) e.dataTransfer?.setData('application/x-dimscope', id.slice(4));
+});
+root.addEventListener('change', (e) => {
+  const input = e.target as HTMLInputElement;
+  const { value } = input;
+  if (input.id === 'angle') {
+    run(value);
+    return;
+  }
+  if (input.id === 'title') {
+    edit((d) => {
+      d.title = value.trim() || '未命名图表';
+    });
+    return;
+  }
+  if (!input.dataset.field) return;
+  const [key, index] = input.dataset.field.split(':');
+  edit((doc) => {
+    const obj = [...doc.shapes, ...doc.links].find((o) => o.id === selected);
+    if (!obj) {
+      if (key === 'grid' || key === 'labels' || key === 'snap') doc.view[key] = input.checked;
+      if (key === 'background') doc.view.background = value;
+    } else if (key === 'name' || key === 'color' || key === 'kind') obj[key] = value;
+    else if (key === 'data') obj.data[index] = value;
+    else if ((key === 'size' || key === 'position') && 'position' in obj) {
+      const v = Number(value);
+      if (value && Number.isFinite(v) && Math.abs(v) <= 100000 && (key !== 'size' || v > 0)) {
+        obj[key][Number(index)] = v;
+        resetRoutes(doc, obj.id);
+      } else {
+        input.value = String(obj[key][Number(index)]);
+        message('请填写有效数值，尺寸必须为正数。');
+      }
+    }
+  }, true);
+});
+window.addEventListener('keydown', (e) => {
+  if (modal.open || e.altKey) return;
+  if (e.key === 'Escape' && root.querySelector('nav details[open]')) {
+    root.querySelector('nav details[open]')!.removeAttribute('open');
+    return;
+  }
+  const typing = e.target instanceof HTMLElement && e.target.matches('input,select,textarea');
+  const key = e.key.toLowerCase();
+  if (typing && !editor?.presenting && key !== 'f5' && !(e.ctrlKey && key === 's')) return;
+  const map: Record<string, string> =
+    e.ctrlKey || e.metaKey
+      ? { s: 'save', o: 'open', n: 'new', z: e.shiftKey ? 'redo' : 'undo', y: 'redo', d: 'copy' }
+      : { delete: 'delete', escape: 'exit', f: 'fit', f5: 'present', c: 'link', v: 'select', '?': 'help' };
+  if (map[key]) {
+    e.preventDefault();
+    if (typing) (e.target as HTMLElement).blur();
+    run(map[key]);
+  }
+});
+void home();

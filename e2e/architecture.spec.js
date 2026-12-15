@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'wait'});});
 
 test('hover and range changes render intermediate opacity frames in both directions',async({page})=>{
- await fixture(page);await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ await fixture(page);await page.goto('/?workspace=project');await expect(page.locator('#status')).toContainText('已就绪');
  const canvas=page.locator('canvas'),viewport=page.locator('#viewport'),box=await canvas.boundingBox();let point;
  for(const y of [.35,.5,.65,.8]){for(const x of [.5,.35,.65,.2,.8]){
    await page.mouse.move(box.x+box.width*x,box.y+box.height*y);
@@ -48,7 +48,7 @@ test('hover and range changes render intermediate opacity frames in both directi
 });
 
 test('hovering a plane fades other planes and restores on leave without changing range or layout',async({page})=>{
- let workers=0;page.on('worker',()=>workers++);await fixture(page);await page.goto('/');
+ let workers=0;page.on('worker',()=>workers++);await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport'),canvas=page.locator('canvas');
  await expect(viewport).toHaveAttribute('data-hover-layer','none');
@@ -97,7 +97,7 @@ test('hovering a plane fades other planes and restores on leave without changing
 });
 
 test('hover is suppressed near overhead and returns when the multi-layer view tilts back',async({page})=>{
- await fixture(page);await page.goto('/');
+ await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport'),box=await page.locator('canvas').boundingBox();
  const x=box.x+box.width/2,y=box.y+box.height/2;
@@ -136,7 +136,7 @@ test('hover is suppressed near overhead and returns when the multi-layer view ti
 });
 
 test('double-clicking a plane focuses it and double-clicking the background restores all layers',async({page})=>{
- await fixture(page);await page.goto('/');
+ await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport'),box=await page.locator('canvas').boundingBox();
  const layers=await viewport.getAttribute('data-visible-layers');
@@ -177,7 +177,7 @@ test('double-clicking a plane focuses it and double-clicking the background rest
 
 test('layout buttons are mutually exclusive and cache all three layouts',async({page})=>{
  let workers=0;page.on('worker',()=>workers++);
- await fixture(page);await page.goto('/');
+ await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport');
  const planar=page.getByRole('button',{name:'平面力导向',exact:true}),spatial=page.getByRole('button',{name:'空间力导向',exact:true});
@@ -220,7 +220,7 @@ test('layout buttons are mutually exclusive and cache all three layouts',async({
 });
 
 test('range handles drag independently, including after collapsing onto a single plane',async({page})=>{
- await fixture(page);await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ await fixture(page);await page.goto('/?workspace=project');await expect(page.locator('#status')).toContainText('已就绪');
  const layers=(await page.locator('#viewport').getAttribute('data-visible-layers')).split(',');
  const track=await page.locator('.range-track').boundingBox();
  const lower=page.getByRole('slider',{name:'起始层',exact:true}),upper=page.getByRole('slider',{name:'终止层',exact:true});
@@ -242,7 +242,7 @@ for(const empty of [false,true])test(`${empty?'empty':'single-plane'} graph has 
    const nodes=empty?[]:g.nodes.map(n=>({...n,layer:4})),edges=empty?[]:g.edges;
    await route.fulfill({json:{...g,nodes,edges,stats:{...g.stats,classes:nodes.length,edges:edges.length,layers:empty?0:1}}});
  });
- await page.goto('/');await expect(page.locator('#status')).toContainText('已就绪');
+ await page.goto('/?workspace=project');await expect(page.locator('#status')).toContainText('已就绪');
  await expect(page.locator('.range-start')).toBeDisabled();
  await expect(page.locator('.range-end')).toBeDisabled();
  await page.locator('#fit').click();await page.locator('#front').click();
@@ -252,7 +252,7 @@ for(const empty of [false,true])test(`${empty?'empty':'single-plane'} graph has 
 
 test('layer range filters planes and their edges without recalculating layout',async({page})=>{
  let workers=0;page.on('worker',()=>workers++);await fixture(page);
- const response=page.waitForResponse(r=>r.url().includes('/api/graph?')&&r.ok());await page.goto('/');
+ const response=page.waitForResponse(r=>r.url().includes('/api/graph?')&&r.ok());await page.goto('/?workspace=project');
  const graph=await (await response).json();await expect(page.locator('#status')).toContainText('已就绪');
  const layers=[...new Set(graph.nodes.map(n=>n.layer))].sort((a,b)=>a-b);
  expect(layers.length).toBeGreaterThan(2);
@@ -273,7 +273,7 @@ test('layer range filters planes and their edges without recalculating layout',a
 });
 
 test('a saved plan with a failed layout can retry display without another model call',async({page})=>{
- const calls=await fixture(page);await page.goto('/');
+ const calls=await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#analyze-architecture')).toBeEnabled();
  await page.locator('#analyze-architecture').click();
  await expect(page.locator('#architecture-preview')).toBeVisible();
@@ -290,7 +290,7 @@ test('a saved plan with a failed layout can retry display without another model 
 
 test('fixed geometry restores after reload without starting a layout worker',async({page})=>{
   let workers=0;page.on('worker',()=>workers++);
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   await expect(page.locator('#viewport')).toHaveAttribute('data-layout-source','computed');
   const key=await page.locator('#viewport').getAttribute('data-layout-key'),count=workers;
@@ -311,7 +311,7 @@ test('fixed geometry restores after reload without starting a layout worker',asy
 test('an unavailable worker reports an error and can recover on retry',async({page})=>{
   await fixture(page);
   await page.route('**/elk-worker*.js',route=>route.abort());
-  await page.goto('/');
+  await page.goto('/?workspace=project');
   await expect(page.locator('#error')).toContainText('布局引擎加载失败');
   await page.unroute('**/elk-worker*.js');
   await page.locator('#sample').click();
@@ -324,7 +324,7 @@ test('a late layout from an earlier project cannot replace the current view',asy
   const held=new Promise(resolve=>release=resolve),waiting=new Promise(resolve=>started=resolve);
   let requests=0;
   await page.route('**/elk-worker*.js',async route=>{if(++requests===1){started();await held;}await route.continue();});
-  await page.goto('/');await waiting;
+  await page.goto('/?workspace=project');await waiting;
   await page.locator('#scope').fill('');await page.locator('#project-form button').click();
   await expect(page.locator('#status')).toContainText('已就绪');
   const key=await page.locator('#viewport').getAttribute('data-layout-key');
@@ -367,7 +367,7 @@ async function fixture(page,{incomplete=false,failApply=false,pollFailure=false}
 }
 
 test('selects and drags a package directly on the canvas',async({page})=>{
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   await page.locator('#edit-diagram').click();await page.locator('#front').click();
   const box=await page.locator('#viewport canvas').boundingBox();
   let hit;
@@ -390,7 +390,7 @@ test('selects and drags a package directly on the canvas',async({page})=>{
 });
 
 test('package editor persists a translation and resize and restores its original box',async({page})=>{
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   const open=async()=>{
     await page.getByRole('button',{name:'编辑类图',exact:true}).click();
     await page.locator('#search').fill('JSONStorage');
@@ -413,7 +413,7 @@ test('package editor persists a translation and resize and restores its original
 });
 
 test('structure editor persists classes and relations and restores parsed structure',async({page})=>{
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   const button=name=>page.getByRole('button',{name,exact:true});
   await button('编辑类图').click();
   const count=async id=>Number(await page.locator(id).innerText());
@@ -452,7 +452,7 @@ test('structure editor persists classes and relations and restores parsed struct
 
 test('diagram editor saves member edits and a dragged card across reloads',async({page})=>{
   await fixture(page);
-  await page.goto('/');
+  await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   await page.getByRole('button',{name:'编辑类图',exact:true}).click();
   await page.locator('#search').fill('JSONStorage');
@@ -500,7 +500,7 @@ test('diagram editor saves member edits and a dragged card across reloads',async
 
 test('initial commit renders with history collapsed, searches and focuses',async({page})=>{
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   await expect(page.locator('#commit-history')).toBeHidden();
   await expect(page.locator('#history-toggle')).toBeEnabled();
@@ -525,7 +525,7 @@ test('history pages, follows the last selected commit and restores a cached layo
     url.searchParams.set('limit', '3');
     await route.fulfill({response: await route.fetch({url: url.href})});
   });
-  await page.goto('/');
+  await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   let workers = 0;
   page.on('worker', () => workers++);
@@ -566,7 +566,7 @@ test('history pages, follows the last selected commit and restores a cached layo
 });
 
 test('preview applies and restores without another model call',async({page})=>{
-  const calls=await fixture(page);await page.goto('/');
+  const calls=await fixture(page);await page.goto('/?workspace=project');
   await expect(page.locator('#analyze-architecture')).toBeEnabled();
   const edges=await page.locator('#edge-count').textContent();
   await page.locator('#analyze-architecture').click();
@@ -584,7 +584,7 @@ test('preview applies and restores without another model call',async({page})=>{
 });
 
 test('discard and failed apply retain current view',async({page})=>{
-  await fixture(page,{failApply:true});await page.goto('/');
+  await fixture(page,{failApply:true});await page.goto('/?workspace=project');
   await page.locator('#analyze-architecture').click();
   await expect(page.locator('#architecture-preview')).toBeVisible();
   await page.getByRole('button',{name:'应用方案',exact:true}).click();
@@ -596,7 +596,7 @@ test('discard and failed apply retain current view',async({page})=>{
 });
 
 test('incomplete result cannot be applied',async({page})=>{
-  await fixture(page,{incomplete:true});await page.goto('/');
+  await fixture(page,{incomplete:true});await page.goto('/?workspace=project');
   await page.locator('#analyze-architecture').click();
   await expect(page.locator('.architecture-progress')).toContainText('缺少模块归属');
   await expect(page.locator('#architecture-preview')).not.toBeVisible();
@@ -604,13 +604,13 @@ test('incomplete result cannot be applied',async({page})=>{
 });
 
 test('a transient progress request failure recovers',async({page})=>{
-  await fixture(page,{pollFailure:true});await page.goto('/');
+  await fixture(page,{pollFailure:true});await page.goto('/?workspace=project');
   await page.locator('#analyze-architecture').click();
   await expect(page.locator('#architecture-preview')).toBeVisible({timeout:12000});
 });
 
 test('horizontal planes and narrow controls stay usable',async({page})=>{
-  await fixture(page);await page.goto('/');
+  await fixture(page);await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   await expect(page.locator('#viewport')).toHaveAttribute('data-orientation','horizontal');
   await page.locator('.range-ticks button[data-layer="0"]').click();

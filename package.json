@@ -1,9 +1,9 @@
 {
   "name": "dimscope",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "productName": "DimScope",
-  "description": "Git 项目三维 UML 类图编辑与演化城市",
+  "description": "DimScope 三维图表编辑与展示",
   "author": "LynxPeng",
   "main": "desktop/main.cjs",
   "type": "module",
@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "elkjs": "0.12.2",
+    "lucide": "1.92.0",
     "three": "^0.182.0"
   },
   "devDependencies": {

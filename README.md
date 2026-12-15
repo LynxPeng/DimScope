@@ -2,25 +2,44 @@
 
 # DimScope
 
-**把 Python 和 Java 项目展开成可浏览的三维 UML 类图。**
+**三维图表编辑与展示工具**
 
-看清类之间的关系，沿着模块依赖与架构职责理解项目。
+从空白画布开始绘图，套用模板，或导入 Git 项目生成可编辑的类图。
 
-[![Version](https://img.shields.io/badge/version-0.1.0-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.2.0-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
 
 </div>
 
 [Windows 桌面版](#windows-桌面版) · [快速启动](#快速启动) · [如何看图](#如何看图) · [模型分层](#可选模型架构分层) · [开发与检查](#开发与检查)
 
-![Requests 项目的三维类图：模块在不同高度展开，跨层关系直接连接类框](docs/images/overview.png)
+![DimScope 启动页](docs/images/studio-start.png)
 
-*真实运行界面：Requests 的 52 个类、94 条已解析关系。截图使用已确认的模型架构方案；首次启动会先显示模块依赖分层。*
+启动时显示欢迎页，不自动打开文档。选择“新建图表”打开空白画布，也可点击最近编辑的草稿、打开本机文件，或从卷积神经网络、GPU 集群拓扑和订单系统类图模板开始。
 
-DimScope 是面向开发者的本地可视化工具。它从 Git 提交中的 Python 或 Java 源码提取类型、成员和关系，再用 Three.js 展示。ELK.js 负责平面内的自动排布与正交连线，模型分析可选。
+## 绘制和展示
+
+![编辑 GPU 集群拓扑](docs/images/studio-cluster.png)
+
+| 操作 | 使用方式 |
+| --- | --- |
+| 添加图形 | 点击左侧图形或拖进画布，选中后在右侧修改名称、颜色、坐标、尺寸和类型专属属性 |
+| 在三维空间移动 | 拖动图形，按住 Shift 拖动调整高度。拖动空白处旋转，右键平移，滚轮缩放。按 F 适应窗口 |
+| 连接 | 按 C 或点击“连线”，依次点击起点和终点。选中连线可修改标注、颜色和关系 |
+| 修改 | Ctrl+D 创建副本，Delete 删除，Ctrl+Z 撤销，Ctrl+Y 重做。历史保留最近 50 步 |
+| 展示 | 在“视图”菜单中保存当前视角。按 F5 或点击“展示”隐藏编辑工具并锁定修改，仍可浏览和调整视角。Esc 返回 |
+| 保存 | 修改自动写入本机草稿。Ctrl+S 保存独立的 `.dimscope` 文件，Ctrl+O 打开文件。也可从“文件”菜单导出 PNG |
+
+点击左上角 DimScope 返回首页。草稿保存在当前应用的 IndexedDB 内，删除草稿不影响另存的文件。打开文件后创建本机工作副本，修改原文件需再次保存。导入生成的文件包含仓库路径、类成员、提交编号和关系证据，分享前请确认内容。
+
+## 项目导入与分析
+
+“文件 → 导入项目”从本地 Git 仓库的 HEAD 生成独立图表，支持 Python 与 Java，可选择内置 TinyDB 样例。编辑导入结果不会写回仓库。重新导入会生成新的文档。
+
+“工具 → 项目分析与演化城市”保留按提交查看、编辑类图和分析架构的工作区。可以从导入的文档进入对应仓库。项目分析草稿按仓库与提交单独保存，不与独立图表同步。
 
 项目默认打开当前分支的 **HEAD**。点击“提交历史”可浏览本地仓库中的分支、标签及合并，类图始终对应选中的提交。项目只读取 Git 对象，工作区的未提交改动不会进入图中。
 
-## 能做什么
+### 项目分析功能
 
 | 能力 | 使用方式 |
 | --- | --- |
@@ -38,7 +57,7 @@ DimScope 是面向开发者的本地可视化工具。它从 Git 提交中的 Py
 
 Windows x64 用户可以运行 `DimScope-Setup-*-x64.exe` 安装，或将 `DimScope-*-win-x64.zip` **完整解压**后双击 `DimScope.exe`。保留同目录下的文件和 `resources` 文件夹。无需另装 Python、Git、Node.js 或浏览器，显卡需要支持 WebGL 2。当前本地构建没有代码签名。
 
-启动后可直接体验 TinyDB 样例。点击“选择目录”选中本地 Git 仓库根目录，按需填写源码目录，再点“打开项目”。类图编辑、提交历史与演化城市均可离线使用。关闭窗口会一并退出本地服务。
+在欢迎页点击“导入项目”，再用“选择目录”选中 Git 仓库根目录，按需填写源码目录，点击“导入图表”。绘图、项目导入、提交历史与演化城市均可离线使用。关闭窗口会一并退出本地服务。
 
 桌面版在 `%APPDATA%\DimScope` 下保存类图草稿、缓存和 `architecture.db`，与浏览器版各自独立。如需[模型分层](#可选模型架构分层)，参考 [配置示例](.env.example) 在此目录创建 `.env` 并重启应用。构建时不会复制项目根目录的 `.env` 或数据库。
 
@@ -52,7 +71,7 @@ npm run desktop:build
 npm run desktop:test
 ```
 
-安装包、免安装 ZIP 和可直接运行的 `win-unpacked` 目录输出到 `release/`。只生成目录可运行 `npm run desktop:pack`。开发时可先获取下方的 TinyDB 样例，再用 `npm run desktop` 启动。
+安装包、免安装 ZIP 和可直接运行的 `win-unpacked` 目录输出到 `release/studio/`。只生成目录可运行 `npm run desktop:pack`。开发时可先获取下方的 TinyDB 样例，再用 `npm run desktop` 启动。
 
 首次打包需要联网下载 Electron、构建工具和校验过 SHA-256 的 [MinGit](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)。样例取自 [TinyDB 的固定提交](https://github.com/msiemens/tinydb/tree/811910ccf6eeb84a76bf5fdd8ce36800737edf22) 及其浅层历史（深度 24），优先从本地 `samples/tinydb` 读取。MinGit 和样例分别保留上游的 `LICENSE.txt` 与 `LICENSE`。
 
@@ -87,7 +106,7 @@ npm run build
 .\start.ps1 -Repo '.\samples\requests' -Scope 'src/requests'
 ```
 
-浏览器会打开 **[http://127.0.0.1:8765](http://127.0.0.1:8765)**。看到 Requests 类图、类与关系数量，并能搜索 `Response` 后查看其方法，即完成首次运行。样例上游更新后，节点数量可能变化。
+浏览器会打开 **[http://127.0.0.1:8765](http://127.0.0.1:8765)**。先看到欢迎页，再从“工具 → 项目分析与演化城市”打开命令行指定的 Requests 项目。也可以直接访问 [项目分析](http://127.0.0.1:8765/?workspace=project)。
 
 页面顶部可填写其他本地 **Git 仓库根目录的绝对路径**，并用“源码目录”限制分析范围，例如 `src/mypackage`。点击“加载 TinyDB 样例”可切换到更小的项目。
 
@@ -104,6 +123,8 @@ npm run build
 ```
 
 ## 如何看图
+
+本节及以下的提交、分层和类图草稿操作适用于“项目分析与演化城市”。
 
 ![Requests 的 L3 单层类图：异常继承体系、认证模块和 Cookie 模块在同一平面展开](docs/images/layer.png)
 
@@ -180,6 +201,10 @@ Copy-Item .env.example .env
 
 ```mermaid
 flowchart LR
+    Start[新建或打开] --> Doc[独立图表文档]
+    Layout --> Import[项目导入器] --> Doc
+    Doc --> Studio[图形库与三维编辑]
+    Studio --> Show[展示与 PNG 导出]
     Git[所选 Git 提交] --> AST[Python / Java 静态解析与结构摘要]
     AST --> Graph[类与关系图]
     AST --> Agent[可选 LangGraph 架构分析]
@@ -200,7 +225,8 @@ flowchart LR
 | `src/scene.ts` | Three.js 渲染、拾取、相机及过滤 |
 | `src/city/` | 演化城市视图：时间线城市引擎、控制面板与时间线（`scene.ts`、`view.ts`、`city.css`） |
 | `backend/city_timeline.py` | 按提交读取 Git 对象，生成城市时间线（类度量、增删改事件、churn） |
-| `src/architecture.ts`、`src/main.ts` | 架构预览、状态管理与应用界面 |
+| `src/main.ts`、`src/studio/` | 欢迎页、文档、图元注册、编辑、展示与文件读写，详见[扩展指南](docs/studio-extensions.md) |
+| `src/architecture.ts`、`src/project-view.ts` | 项目分析、架构预览、历史与演化城市 |
 | `tests/`、`e2e/` | Python、Node 与浏览器回归测试 |
 
 模型只调整模块所属层，不生成、删除或改写静态分析得到的类关系。
@@ -250,6 +276,6 @@ npm run test:e2e
 - 外部基类、无法静态确定的引用等会列入解析提示。图中的关系数量表示已解析关系，不代表所有运行时关系。
 - 默认跳过测试、文档、虚拟环境及构建目录。限制为 600 个类型、1500 个源文件、单文件 2 MB、总源码 25 MB。
 - 本地单进程服务一次只分析一个项目。服务重启保留方案，未结束任务标为中断，不做断点续跑。
-- 本版是源码运行的本地 Demo，服务仅监听回环地址；没有托管演示、安装包或多人部署方案。
+- 目前提供 Windows x64 桌面构建和本地网页版。模型网络与集群拓扑模板可手工编辑。自动解析模型文件、采集 GPU 事件和播放同步时序尚未实现。
 
 实现与验收记录：[架构分层](docs/architecture-implementation.md) · [ELK 布局](docs/elk-layout-progress.md)。这些文件记录各阶段的快照，当前使用方式以本 README 为准。

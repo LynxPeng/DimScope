@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, ipcMain, net, protocol, session } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 
 // Keep IndexedDB and localStorage on the same origin across ephemeral server ports.
@@ -90,9 +91,34 @@ async function launch() {
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.setMenu(null);
+  const projectPage = home + '?workspace=project';
+  window.webContents.on('will-navigate', (event, url) => {
+    if (![home, projectPage].includes(event.url ?? url)) event.preventDefault();
+  });
+  function trusted(event) {
+    return event.senderFrame === window.webContents.mainFrame && [home, projectPage].includes(event.senderFrame.url);
+  }
+  const types = [{ name: 'DimScope 图表', extensions: ['dimscope'] }];
+  ipcMain.handle('diagram-open', async event => {
+    if (!trusted(event)) return null;
+    const result = await dialog.showOpenDialog(window, { filters: types, properties: ['openFile'] });
+    if (result.canceled) return null;
+    return fs.readFile(result.filePaths[0], 'utf8');
+  });
+  ipcMain.handle('diagram-save', async (event, title, data, format) => {
+    if (!trusted(event) || !['dimscope', 'png'].includes(format)) return false;
+    const image = format === 'png';
+    const result = await dialog.showSaveDialog(window, {
+      defaultPath: title.replace(/[\\/:*?"<>|]/g, '_') + '.' + format,
+      filters: image ? [{ name: 'PNG 图片', extensions: ['png'] }] : types,
+    });
+    if (result.canceled) return false;
+    await fs.writeFile(result.filePath, image ? Buffer.from(data.split(',')[1], 'base64') : data);
+    return true;
+  });
   ipcMain.handle('choose-repository', async event => {
-    if (event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== home) return null;
+    if (!trusted(event)) return null;
     const result = await dialog.showOpenDialog(window, {
       title: '选择 Git 仓库根目录', properties: ['openDirectory'],
     });

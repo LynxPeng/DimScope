@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
     url.searchParams.set('sample', '3');
     await route.fulfill({ response: await route.fetch({ url: url.href }) });
   });
-  await page.goto('/');
+  await page.goto('/?workspace=project');
   await expect(page.locator('#city-toggle')).toBeEnabled();
 });
 

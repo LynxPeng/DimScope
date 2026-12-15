@@ -4,28 +4,34 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const executablePath = path.resolve(process.argv[2] || 'release/win-unpacked/DimScope.exe');
+const executablePath = path.resolve(process.argv[2] || 'release/studio/win-unpacked/DimScope.exe');
 const profile = await mkdtemp(path.join(tmpdir(), 'DimScope 测试 '));
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^(path|python.*|conda.*|git_.*|uml_.*|deepseek_api_key|electron_run_as_node)$/i.test(key)) delete env[key];
+  if (/^(path|python.*|conda.*|git_.*|uml_.*|deepseek_api_key|electron_run_as_node)$/i.test(key))
+    delete env[key];
 }
 env.PATH = path.join(process.env.SystemRoot, 'System32');
 
 async function checkWindow(check) {
-  const app = await electron.launch({ executablePath, args: [`--user-data-dir=${profile}`], env, timeout: 45000 });
+  const app = await electron.launch({
+    executablePath,
+    args: [`--user-data-dir=${profile}`],
+    env,
+    timeout: 45000,
+  });
   try {
     const page = await app.firstWindow({ timeout: 45000 });
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => {
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
       if (message.type() === 'error') console.error(message.text());
     });
-    page.on('response', response => {
+    page.on('response', (response) => {
       if (!response.ok()) console.error(response.status(), response.url());
     });
-    await expect(page.locator('#edit-diagram')).toBeEnabled({ timeout: 35000 });
-    await expect(page.locator('#browse-repo')).toBeVisible();
+    await expect(page.locator('.welcome')).toBeVisible({ timeout: 35000 });
+    await expect(page.locator('canvas')).toHaveCount(0);
     await check(page, app);
     expect(errors).toEqual([]);
   } finally {
@@ -33,8 +39,32 @@ async function checkWindow(check) {
   }
 }
 
+async function analysis(page) {
+  await page.locator('summary').filter({ hasText: '工具' }).click();
+  await page.locator('nav [data-action=project]').click();
+  await expect(page.locator('#edit-diagram')).toBeEnabled({ timeout: 35000 });
+  await expect(page.locator('#browse-repo')).toBeVisible();
+}
+
 try {
-  await checkWindow(async page => {
+  await checkWindow(async (page, app) => {
+    await app.evaluate(
+      ({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+      },
+      path.join(profile, '本机图表.dimscope'),
+    );
+    await page.locator('[data-action="template:cluster"]').click();
+    await page.locator('.tools [data-action=save]').click();
+    await expect(page.locator('.toast')).toHaveText('图表已保存');
+    await page.locator('.tools [data-action=new]').click();
+    await page.locator('.tools [data-action=open]').click();
+    await expect(page.locator('#stats')).toContainText('5 个图形');
+    await page.locator('header > [data-action=present]').click();
+    await expect(page.locator('.tools')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await analysis(page);
     await page.locator('#edit-diagram').click();
     await page.locator('#add-class').click();
     const dialog = page.getByRole('dialog');
@@ -46,15 +76,23 @@ try {
     await page.locator('#cv-prev').click();
     await page.locator('#city-toggle').click();
     await expect(page.locator('#inspector h2')).toHaveText('DesktopDraft');
+    await page.locator('a.brand').click();
+    await expect(page.locator('.welcome')).toBeVisible();
   });
   await checkWindow(async (page, app) => {
+    await expect(page.locator('#recent')).toContainText('GPU 集群拓扑');
+    await analysis(page);
     await page.locator('#search').fill('DesktopDraft');
     await expect(page.getByRole('button', { name: 'DesktopDraft', exact: true })).toBeVisible();
 
     const repo = path.join(profile, 'Java 仓库');
     await mkdir(repo);
-    const git = (...args) => execFileSync(path.join(path.dirname(executablePath), 'resources/git/cmd/git.exe'),
-      ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { env, windowsHide: true });
+    const git = (...args) =>
+      execFileSync(
+        path.join(path.dirname(executablePath), 'resources/git/cmd/git.exe'),
+        ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args],
+        { env, windowsHide: true },
+      );
     git('init', '--template=', '-b', 'main');
     await writeFile(path.join(repo, 'Sample.java'), 'package demo; public class Sample {}');
     git('add', 'Sample.java');
@@ -69,6 +107,12 @@ try {
     await page.locator('#project-form button[type="submit"]').click();
     await expect(page.locator('#project-language')).toHaveText('Java', { timeout: 15000 });
     await expect(page.locator('#class-count')).toHaveText('1');
+    await page.locator('a.brand').click();
+    await page.locator('.actions [data-action=import]').click();
+    await page.locator('#browse').click();
+    await expect(page.locator('[name=path]')).toHaveValue(repo);
+    await page.locator('dialog [type=submit]').click();
+    await expect(page.locator('#objects')).toContainText('Sample', { timeout: 15000 });
   });
   console.log('Packaged app passed Python, editor, city, restart, folder picker and Java checks.');
 } finally {

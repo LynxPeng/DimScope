@@ -1,7 +1,7 @@
 {
   "appId": "com.lynxpeng.dimscope",
   "productName": "DimScope",
-  "directories": { "output": "release" },
+  "directories": { "output": "release/studio" },
   "files": ["desktop/main.cjs", "desktop/preload.cjs", "package.json", "!node_modules/**/*"],
   "extraResources": [
     { "from": "artifacts/desktop/DimScopeService", "to": "service" },
