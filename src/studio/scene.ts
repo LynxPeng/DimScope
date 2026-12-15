@@ -1,9 +1,11 @@
 import * as T from 'three';
+import { VectorMesh, installPanelText } from '../vector-text';
 import { catalog, caption, linkTypes } from './catalog.ts';
 import type { Diagram, Link, Shape, Vec } from './diagram.ts';
 
 export function dispose(root: T.Object3D) {
   root.traverse((obj) => {
+    if (obj instanceof VectorMesh) obj.disposeText();
     if (obj instanceof T.Mesh || obj instanceof T.Line || obj instanceof T.Sprite) {
       if (!(obj instanceof T.Sprite)) obj.geometry.dispose();
       for (const m of [obj.material].flat()) {
@@ -174,7 +176,7 @@ export function previews(items: Map<string, Diagram>) {
       doc.view.labels = false;
       populate(content, doc);
       fit(camera, new T.Vector3(), content, key === 'uml' ? [3, 14, 9] : angles.iso);
-      renderer.render(world, camera);
+      installPanelText(world)(() => renderer.render(world, camera));
       result.set(key, renderer.domElement.toDataURL());
       dispose(world);
     }

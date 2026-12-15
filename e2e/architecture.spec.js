@@ -1,4 +1,10 @@
 import {test,expect} from '@playwright/test';
+// Text shaping also starts a worker, even when layout is restored from cache.
+function onLayoutWorker(page, callback) {
+  page.on('worker', worker => {
+    if (new URL(worker.url()).pathname.split('/').pop().startsWith('elk-worker')) callback();
+  });
+}
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'wait'});});
 
 test('hover and range changes render intermediate opacity frames in both directions',async({page})=>{
@@ -48,7 +54,7 @@ test('hover and range changes render intermediate opacity frames in both directi
 });
 
 test('hovering a plane fades other planes and restores on leave without changing range or layout',async({page})=>{
- let workers=0;page.on('worker',()=>workers++);await fixture(page);await page.goto('/?workspace=project');
+ let workers=0;onLayoutWorker(page,()=>workers++);await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport'),canvas=page.locator('canvas');
  await expect(viewport).toHaveAttribute('data-hover-layer','none');
@@ -176,7 +182,7 @@ test('double-clicking a plane focuses it and double-clicking the background rest
 });
 
 test('layout buttons are mutually exclusive and cache all three layouts',async({page})=>{
- let workers=0;page.on('worker',()=>workers++);
+ let workers=0;onLayoutWorker(page,()=>workers++);
  await fixture(page);await page.goto('/?workspace=project');
  await expect(page.locator('#status')).toContainText('已就绪');
  const viewport=page.locator('#viewport');
@@ -251,7 +257,7 @@ for(const empty of [false,true])test(`${empty?'empty':'single-plane'} graph has 
 });
 
 test('layer range filters planes and their edges without recalculating layout',async({page})=>{
- let workers=0;page.on('worker',()=>workers++);await fixture(page);
+ let workers=0;onLayoutWorker(page,()=>workers++);await fixture(page);
  const response=page.waitForResponse(r=>r.url().includes('/api/graph?')&&r.ok());await page.goto('/?workspace=project');
  const graph=await (await response).json();await expect(page.locator('#status')).toContainText('已就绪');
  const layers=[...new Set(graph.nodes.map(n=>n.layer))].sort((a,b)=>a-b);
@@ -289,7 +295,7 @@ test('a saved plan with a failed layout can retry display without another model 
 });
 
 test('fixed geometry restores after reload without starting a layout worker',async({page})=>{
-  let workers=0;page.on('worker',()=>workers++);
+  let workers=0;onLayoutWorker(page,()=>workers++);
   await fixture(page);await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   await expect(page.locator('#viewport')).toHaveAttribute('data-layout-source','computed');
@@ -528,7 +534,7 @@ test('history pages, follows the last selected commit and restores a cached layo
   await page.goto('/?workspace=project');
   await expect(page.locator('#status')).toContainText('已就绪');
   let workers = 0;
-  page.on('worker', () => workers++);
+  onLayoutWorker(page, () => workers++);
   const current = page.locator('#current-commit');
   const initial = await current.getAttribute('data-sha');
   const viewport = page.locator('#viewport');

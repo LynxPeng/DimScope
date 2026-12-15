@@ -1,7 +1,8 @@
+import { Text, BatchedText, configureTextBuilder } from 'troika-three-text';
 import * as T from 'three';
-import opentype, { type Font } from 'three/examples/jsm/libs/opentype.module.js';
-import normal from '@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-400-normal.woff?url';
-import bold from '@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-700-normal.woff?url';
+import { type Font } from 'three/examples/jsm/libs/opentype.module.js';
+import normal from './fonts/DimScopeSansSC-Regular.woff?url';
+import bold from './fonts/DimScopeSansSC-Bold.woff?url';
 import mono from '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff?url';
 import math from '@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff?url';
 
@@ -9,6 +10,7 @@ type Face = 'normal' | 'bold' | 'mono';
 let fonts: Record<Face | 'math', Font>;
 
 export async function loadFonts() {
+  const { default: opentype } = await import('three/examples/jsm/libs/opentype.module.js');
   const [regular, title, code, symbols] = await Promise.all(
     [normal, bold, mono, math].map(async (url) => {
       const res = await fetch(url);
@@ -16,6 +18,7 @@ export async function loadFonts() {
       return opentype.parse(await res.arrayBuffer());
     }),
   );
+  configureTextBuilder({ defaultFontURL: normal, unicodeFontsURL: new URL('/fonts/', location.href).href });
   fonts = { normal: regular, bold: title, mono: code, math: symbols };
 }
 
@@ -25,8 +28,9 @@ function glyph(char: string, face: Face): Glyph {
   const key = face + char;
   const hit = cache.get(key);
   if (hit) return hit;
-  const font = [fonts[face], fonts.normal, fonts.math].find((f) => f.charToGlyphIndex(char)) ?? fonts.normal;
-  const g = font.charToGlyph(char);
+  const found = faceFor(char, face);
+  const font = fonts[found ?? 'math'];
+  const g = font.charToGlyph(found ? char : '□');
   const path = new T.ShapePath();
   // Use the original Y-up TrueType contours. The winding of counters (O, 田)
   // is opposite to that of the surrounding strokes.
@@ -67,7 +71,173 @@ function glyph(char: string, face: Face): Glyph {
 // All labels and cards use a unit rectangle as their hit area. Avoid testing
 // thousands of glyph triangles on each mouse move or dropping hits in spaces.
 const hitPlane = new T.Mesh(new T.PlaneGeometry(), new T.MeshBasicMaterial({ side: T.DoubleSide }));
+type Line = {
+  text: string;
+  x: number;
+  baseline: number;
+  size: number;
+  fill: string;
+  maxWidth: number;
+  face: Face;
+  align: 'left' | 'center' | 'right';
+};
+const urls = { normal, bold, mono, math };
+function faceFor(ch: string, preferred: Face) {
+  if (fonts[preferred].charToGlyphIndex(ch)) return preferred;
+  if (fonts.normal.charToGlyphIndex(ch)) return 'normal';
+  if (fonts.math.charToGlyphIndex(ch)) return 'math';
+}
+
+// Keep fallback runs local, including in a packaged app without a network.
+function sdfLine(line: Line, width: number, height: number) {
+  const label = new Text();
+  let previous: string | undefined;
+  const styles: Record<number, { font: string }> = {};
+  let value = '';
+  for (const ch of line.text) {
+    const face = faceFor(ch, line.face);
+    const url = urls[face ?? 'math'];
+    if (url !== previous) styles[value.length] = { font: url };
+    previous = url;
+    value += face ? ch : '□';
+  }
+  label.font = urls[line.face];
+  label.text = value;
+  label.styleRanges = styles;
+  label.whiteSpace = 'nowrap';
+  label.fontSize = line.size;
+  label.color = line.fill;
+  label.anchorX = line.align;
+  label.anchorY = 'top-baseline';
+  label.position.set(line.x / width - 0.5, 0.5 - line.baseline / height, 0.003);
+  label.scale.set(1 / width, 1 / height, 1);
+  label.gpuAccelerateSDF = true;
+  return label;
+}
+
+// Troika batches all lines on one card into a single instanced draw.
+class PanelText {
+  readonly label: Text;
+  readonly base: T.MeshBasicMaterial;
+  readonly rows: Text[];
+  state: 'pending' | 'ready' | 'failed' | 'disposed' = 'pending';
+  constructor(
+    lines: Line[],
+    width: number,
+    height: number,
+    material: T.MeshBasicMaterial,
+    redraw?: () => void,
+  ) {
+    this.rows = lines.map((line) => sdfLine(line, width, height));
+    const label = (this.label = this.rows.length === 1 ? this.rows[0] : new BatchedText());
+    if (label instanceof BatchedText) for (const row of this.rows) label.addText(row);
+    this.base = new T.MeshBasicMaterial({
+      side: material.side,
+      fog: material.fog,
+      transparent: true,
+      depthWrite: false,
+    });
+    label.material = this.base;
+    // Font runs also enable per-glyph colors in Troika 0.54. BatchedText
+    // supplies one color per member instead, with no glyph color attribute.
+    const prepare = label.onBeforeRender.bind(label);
+    label.onBeforeRender = (...args) => {
+      prepare(...args);
+      const mat = args[4] as T.Material & { uniforms?: { uTroikaUseGlyphColors?: { value: boolean } } };
+      if (mat.uniforms?.uTroikaUseGlyphColors) mat.uniforms.uTroikaUseGlyphColors.value = false;
+    };
+    label.raycast = () => {};
+    label.sync((error) => {
+      if (this.state === 'disposed') return;
+      if (error) {
+        console.warn('文字排版失败，改用字形轮廓', error);
+        this.state = 'failed';
+      } else {
+        this.rows.forEach((row, i) => {
+          const bounds = row.textRenderInfo?.blockBounds;
+          if (bounds && bounds[2] - bounds[0] > lines[i].maxWidth)
+            row.scale.x *= lines[i].maxWidth / (bounds[2] - bounds[0]);
+        });
+        this.state = 'ready';
+      }
+      redraw?.();
+    });
+  }
+  dispose() {
+    this.state = 'disposed';
+    this.label.removeFromParent();
+    if (this.label instanceof BatchedText)
+      for (const row of this.rows) {
+        this.label.removeText(row);
+        row.dispose();
+      }
+    this.label.dispose();
+    this.base.dispose();
+  }
+}
+
+const cameraRotation = new T.Quaternion();
+const point = new T.Vector3();
 export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
+  private sdf?: PanelText;
+  private outline?: T.BufferGeometry;
+  private readonly background: T.BufferGeometry;
+  private close = false;
+
+  constructor(
+    geometry: T.BufferGeometry,
+    material: T.MeshBasicMaterial,
+    private panel: VectorPanel,
+    private billboard: boolean,
+  ) {
+    super(geometry, material);
+    this.background = geometry;
+  }
+  prepare(camera: T.Camera, pixels: number, exact: boolean, redraw?: () => void) {
+    if (this.billboard) {
+      this.parent!.getWorldQuaternion(cameraRotation).invert();
+      this.quaternion.copy(cameraRotation).multiply(camera.quaternion);
+      this.updateMatrixWorld();
+    }
+    if (!this.panel.lines.length) return;
+    const depth =
+      camera instanceof T.PerspectiveCamera
+        ? Math.max(
+            0.001,
+            -point.setFromMatrixPosition(this.matrixWorld).applyMatrix4(camera.matrixWorldInverse).z,
+          )
+        : 1;
+    const scale = point.setFromMatrixScale(this.matrixWorld);
+    const em =
+      (pixels * this.panel.maxSize * Math.max(scale.x / this.panel.width, scale.y / this.panel.height)) / depth;
+    // Hysteresis prevents repeated mode changes at the zoom boundary.
+    this.close = em > (this.close ? 80 : 104);
+    if (!exact && !this.close && !this.sdf) {
+      this.sdf = new PanelText(this.panel.lines, this.panel.width, this.panel.height, this.material, redraw);
+    }
+    const outline =
+      exact || this.close || this.sdf?.state === 'failed' || (this.sdf?.state === 'pending' && !!this.outline);
+    this.geometry = outline ? (this.outline ??= this.panel.outlines()) : this.background;
+    if (!outline && this.outline) {
+      this.outline.dispose();
+      this.outline = undefined;
+    }
+    if (this.sdf?.state === 'ready') {
+      const label = this.sdf.label;
+      if (!label.parent) {
+        this.add(label);
+        label.updateMatrixWorld();
+      }
+      label.visible = !outline;
+      label.renderOrder = this.renderOrder + 0.01;
+      label.material.opacity = this.material.opacity;
+    }
+  }
+  disposeText() {
+    this.sdf?.dispose();
+    this.outline?.dispose();
+    this.geometry = this.background;
+  }
   raycast(ray: T.Raycaster, hits: T.Intersection[]) {
     hitPlane.matrixWorld.copy(this.matrixWorld);
     const offset = hits.length;
@@ -76,18 +246,40 @@ export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
   }
 }
 
-// The layout dimensions are logical units, independent of screen resolution.
-// Emit one indexed mesh per panel. No canvas, texture atlas or per-letter draw calls.
+// Run after Three updates the world matrices, before it collects the draw list.
+export function installPanelText(scene: T.Scene, redraw?: () => void) {
+  const view = new T.Matrix4(),
+    frustum = new T.Frustum();
+  let exact = false;
+  scene.onBeforeRender = (renderer, _scene, camera) => {
+    frustum.setFromProjectionMatrix(view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const pixels = (renderer.domElement.height * camera.projectionMatrix.elements[5]) / 2;
+    scene.traverseVisible((obj) => {
+      if (obj instanceof VectorMesh && frustum.intersectsObject(obj))
+        obj.prepare(camera, pixels, exact, redraw);
+    });
+  };
+  // Images must also contain labels that haven't finished worker layout yet.
+  return (render: () => void) => {
+    exact = true;
+    try {
+      render();
+    } finally {
+      exact = false;
+    }
+  };
+}
+
 export class VectorPanel {
-  private width: number;
-  private height: number;
+  readonly lines: Line[] = [];
+  maxSize = 0;
   private positions: number[] = [];
   private colors: number[] = [];
   private indices: number[] = [];
-  constructor(width: number, height: number) {
-    this.width = width;
-    this.height = height;
-  }
+  constructor(
+    readonly width: number,
+    readonly height: number,
+  ) {}
   private point(x: number, y: number, color: T.Color, z: number) {
     this.positions.push(x / this.width - 0.5, 0.5 - y / this.height, z);
     this.colors.push(color.r, color.g, color.b);
@@ -131,15 +323,21 @@ export class VectorPanel {
     face: Face = 'normal',
     align: 'left' | 'center' | 'right' = 'left',
   ) {
-    // Bound geometry for one visible line. The original document stays intact.
-    const glyphs: Glyph[] = [];
+    let value = '';
+    let count = 0;
     for (const ch of text) {
-      if (glyphs.length === 256) {
-        glyphs.push(glyph('…', face));
+      if (count++ === 256) {
+        value += '…';
         break;
       }
-      glyphs.push(glyph(/\s/.test(ch) ? ' ' : ch, face));
+      value += /\s/.test(ch) ? ' ' : ch;
     }
+    if (!value.trim()) return;
+    this.lines.push({ text: value, x, baseline, size, fill, maxWidth, face, align });
+    this.maxSize = Math.max(this.maxSize, size);
+  }
+  private drawOutline({ text, x, baseline, size, fill, maxWidth, face, align }: Line) {
+    const glyphs = Array.from(text, (ch) => glyph(ch, face));
     const width = glyphs.reduce((sum, g) => sum + g.advance, 0);
     if (!width) return;
     const scale = Math.min(size, maxWidth / width);
@@ -153,22 +351,30 @@ export class VectorPanel {
       pen += g.advance * scale;
     }
   }
-  mesh(options: T.MeshBasicMaterialParameters = {}, billboard = false) {
+  outlines() {
+    const start = this.positions.length,
+      index = this.indices.length;
+    for (const line of this.lines) this.drawOutline(line);
+    const geometry = this.geometry();
+    this.positions.length = this.colors.length = start;
+    this.indices.length = index;
+    return geometry;
+  }
+  private geometry() {
     const geometry = new T.BufferGeometry();
     geometry.setAttribute('position', new T.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('color', new T.Float32BufferAttribute(this.colors, 3));
     geometry.setIndex(this.indices);
     geometry.boundingBox = new T.Box3(new T.Vector3(-0.5, -0.5, 0), new T.Vector3(0.5, 0.5, 0.003));
     geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new T.Sphere());
-    const mesh = new VectorMesh(geometry, new T.MeshBasicMaterial({ ...options, vertexColors: true }));
-    if (billboard) {
-      const q = new T.Quaternion();
-      mesh.onBeforeRender = (_renderer, _scene, camera) => {
-        mesh.parent!.getWorldQuaternion(q).invert();
-        mesh.quaternion.copy(q).multiply(camera.quaternion);
-        mesh.updateMatrixWorld();
-      };
-    }
-    return mesh;
+    return geometry;
+  }
+  mesh(options: T.MeshBasicMaterialParameters = {}, billboard = false) {
+    return new VectorMesh(
+      this.geometry(),
+      new T.MeshBasicMaterial({ ...options, vertexColors: true }),
+      this,
+      billboard,
+    );
   }
 }

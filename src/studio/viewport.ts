@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { installPanelText } from '../vector-text';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { angles, dispose, fit, populate, scene, linkObject } from './scene.ts';
 import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
@@ -17,6 +18,14 @@ type Actions = {
 export class Viewport {
   private renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   private world = scene();
+  private textFrame = 0;
+  private withOutlines = installPanelText(this.world, () => {
+    if (!this.textFrame)
+      this.textFrame = requestAnimationFrame(() => {
+        this.textFrame = 0;
+        this.render();
+      });
+  });
   private camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.01, 1e6);
   private controls: OrbitControls;
   private canvas = this.renderer.domElement;
@@ -290,13 +299,14 @@ export class Viewport {
   }
   png() {
     if (this.selection) this.selection.visible = false;
-    this.render();
+    this.withOutlines(() => this.render());
     const url = this.canvas.toDataURL();
     if (this.selection) this.selection.visible = true;
     this.render();
     return url;
   }
   dispose() {
+    cancelAnimationFrame(this.textFrame);
     this.handles.dispose();
     this.observer.disconnect();
     this.controls.dispose();

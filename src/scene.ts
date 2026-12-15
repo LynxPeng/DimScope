@@ -1,4 +1,4 @@
-import { VectorPanel, type VectorMesh } from './vector-text';
+import { VectorPanel, VectorMesh, installPanelText } from './vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { ClassNode, Graph, Edge } from './types';
@@ -84,6 +84,7 @@ export class ClassScene {
     this.controls.addEventListener('end',()=>{this.navigating=false;this.hoverDirty=true;});
     this.controls.addEventListener('change',()=>{this.hoverDirty=true;});
     this.scene.add(this.content);
+    installPanelText(this.scene);
     this.observer = new ResizeObserver(() => {
       this.leaveHover();
       const {width, height} = this.host.getBoundingClientRect();
@@ -230,6 +231,7 @@ export class ClassScene {
     const materials = new Set<THREE.Material>();
     const geometries = new Set<THREE.BufferGeometry>();
     root.traverse(object => {
+      if(object instanceof VectorMesh)object.disposeText();
       if (object instanceof THREE.Sprite) materials.add(object.material);
       else if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
         geometries.add(object.geometry);
@@ -500,6 +502,7 @@ export class ClassScene {
       const visible = this.includesLayer(layer);
       const dimmed=this.hoveredLayer!==null&&layer!==this.hoveredLayer;
       group.traverse(object => {
+        if(object.parent instanceof VectorMesh)return;
         if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Sprite) {
           const paper=object.userData.paper;
           const opacity=(paper ? (singlePlane ? 1 : this.hoveredLayer===layer ? .55 : .28) : object.userData.baseOpacity)*(dimmed ? .1 : 1);

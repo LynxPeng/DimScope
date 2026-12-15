@@ -1,4 +1,4 @@
-import { VectorPanel, type VectorMesh } from '../vector-text';
+import { VectorPanel, type VectorMesh, installPanelText } from '../vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -122,6 +122,7 @@ export class CityScene {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private withOutlines: ReturnType<typeof installPanelText>;
   private controls: OrbitControls;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
@@ -161,6 +162,7 @@ export class CityScene {
     scene.background = new THREE.Color(0x070b1a);
     scene.fog = new THREE.FogExp2(0x070b1a, 0.0068);
     this.scene = scene;
+    this.withOutlines=installPanelText(scene);
 
     this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 900);
     this.camera.position.copy(this.homePos);
@@ -638,7 +640,7 @@ export class CityScene {
   }
 
   screenshot(): string {
-    this.composer.render();
+    this.withOutlines(()=>this.composer.render());
     return this.renderer.domElement.toDataURL('image/png');
   }
 
@@ -653,6 +655,7 @@ export class CityScene {
       d.plate.material.dispose();
       d.edges.geometry.dispose();
       d.edges.material.dispose();
+      d.label.disposeText();
       d.label.geometry.dispose();
       d.label.material.dispose();
       this.cityGroup.remove(d.plate, d.label);

@@ -6,7 +6,7 @@
 
 从空白画布开始绘图，套用模板，或导入 Git 项目生成可编辑的类图。
 
-[![Version](https://img.shields.io/badge/version-0.2.2-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.2.3-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
 
 </div>
 
@@ -30,7 +30,7 @@
 | 展示 | 在“视图”菜单中保存当前视角。按 F5 或点击“展示”隐藏编辑工具并锁定修改，仍可浏览和调整视角。Esc 返回 |
 | 保存 | 修改自动写入本机草稿。Ctrl+S 保存独立的 `.dimscope` 文件，Ctrl+O 打开文件。也可从“文件”菜单导出 PNG |
 
-类框、分隔线、文字和连线标注都使用几何图形绘制。应用内置字体，离线也能按字形轮廓绘制常用简体中文、英文和数学符号。部分生僻字和表情可能缺字。需要反复放大查看时，请保留 `.dimscope` 文件，导出的 PNG 是固定分辨率的图片。
+文字和连线标注在常用缩放范围内由 Troika Three Text 绘制。放大到近距离或导出 PNG 时，应用改用字形轮廓网格。两种方式都使用内置字体，可离线显示常用简体中文、英文和数学符号。部分生僻字和表情可能缺字。需要反复放大查看时，请保留 `.dimscope` 文件，导出的 PNG 是固定分辨率的图片。
 
 点击左上角 DimScope 返回首页。草稿保存在当前应用的 IndexedDB 内，删除草稿不影响另存的文件。打开文件后创建本机工作副本，修改原文件需再次保存。导入生成的文件包含仓库路径、类成员、提交编号和关系证据，分享前请确认内容。
 
@@ -235,6 +235,8 @@ flowchart LR
 模型只调整模块所属层，不生成、删除或改写静态分析得到的类关系。
 
 ## 开发与检查
+
+`src/fonts` 中的 DimScope Sans SC 由 Noto Sans SC 合并重叠笔画后生成，避免距离场在笔画交接处出现细缝。字体许可见 [OFL](public/font-licenses/noto-sans-sc.txt)。常规构建直接使用仓库内的字体文件。仅在更换源字体时需要运行 [字体处理脚本](scripts/prepare-sdf-fonts.py)，依赖版本见脚本开头。
 
 在项目根目录运行：
 
