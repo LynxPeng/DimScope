@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {layoutLayers, routeOnBoard, directCrossLayer, CARD_WIDTH, CARD_DEPTH} from '../src/layout.ts';
+import {layoutLayers, routeOnBoard} from '../scripts/reference-layout.ts';
+import {directCrossLayer, CARD_WIDTH, CARD_DEPTH} from '../src/layout.ts';
 
 const node = (id, layer = 0) => ({id, name: id.split('.').at(-1), module: id.split('.')[0], layer});
 const graph = {nodes: [node('a.A'), node('b.B'), node('a.C'), node('a.D'), node('c.E'), node('c.F'), node('a.Top', 1)], edges: [{source: 'a.A', target: 'a.C', kind: 'references'}, {source: 'a.C', target: 'a.A', kind: 'references'}]};

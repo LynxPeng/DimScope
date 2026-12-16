@@ -4,9 +4,11 @@ const browser=await chromium.launch({channel:'chrome',headless:true});
 const report={errors:[],workers:0};
 try{
  const page=await browser.newPage({viewport:{width:1920,height:1080}});
- page.on('pageerror',e=>report.errors.push(e.message));page.on('worker',()=>report.workers++);
+ page.on('pageerror',e=>report.errors.push(e.message));page.on('worker', worker => {
+   if (new URL(worker.url()).pathname.split('/').pop().startsWith('elk-worker')) report.workers++;
+ });
  // Read existing graph and saved architecture only; never call the model.
- await page.goto('http://127.0.0.1:8765/');
+ await page.goto(new URL('/?workspace=project', process.env.DIMSCOPE_TEST_URL || 'http://127.0.0.1:8765').href);
  await expect(page.locator('#viewport')).toHaveAttribute('data-view','architecture');
  await expect(page.locator('#status')).toContainText('已就绪');
  report.classes=await page.locator('#class-count').textContent();report.edges=await page.locator('#edge-count').textContent();

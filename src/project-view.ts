@@ -1,3 +1,5 @@
+import {byId as $, escapeHTML} from './shared/dom';
+import {request, openRepository, getConfig, getGraph, type Project} from './shared/api';
 import './style.css';
 import {draftKey,readEntries,writeEntry,displayNode,originalText,isCardText,isPlacement,editedLayout} from './diagram-editor';
 import type {CardText,Placement} from './diagram-editor';
@@ -49,21 +51,17 @@ app.innerHTML = `
   </main><footer><span id="status" role="status">正在连接本地服务…</span><span id="changes">首次载入</span><button id="diagnostics-toggle">解析提示 <b id="diagnostic-count">0</b></button></footer>
   <dialog id="structure-dialog" aria-labelledby="structure-title"></dialog><dialog id="edit-card-dialog" aria-labelledby="edit-title"></dialog><dialog id="diagnostics-dialog"><div class="panel-title"><h2>解析提示</h2><button id="close-diagnostics" aria-label="关闭解析提示">关闭</button></div><p>无法静态确定的目标不生成确定关系。外部基类也可能出现在这里。</p><div id="diagnostics-list"></div></dialog>`;
 
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const escapeHTML = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]!));
-let repo: Repo | undefined, graph: Graph | undefined, selected = '', generation = 0;
-let controller: AbortController | undefined;
+let repo: Repo | undefined, graph: Graph | undefined, selected = '';
+let pendingLoad: {controller: AbortController; commit?: Commit} | undefined;
 let samplePath = '';
 let scene: ClassScene;
 let architecture: ArchitecturePanel;
 let sourceGraph: Graph | undefined;
-let layoutGeneration = 0, opening = false;
+let layoutGeneration = 0;
 let directionExceptions: Graph['edges'] = [];
 let layerRange: LayerRange;
 let history: HistoryPanel;
 let displayedCommit: Commit | undefined;
-let pendingCommit: Commit | undefined;
-let openingProject = false;
 const forceModes=['planar','spatial'] as const;
 let layoutMode:LayoutMode='planar';
 let city: CityView | undefined;
@@ -84,7 +82,7 @@ async function loadCity(): Promise<void> {
   $('city-error').hidden = true;
   city.setLoading();
   try {
-    const data = await api<CityData>(`/api/city-timeline?repo=${project.id}&sample=${sample}`);
+    const data = await request<CityData>(`/api/city-timeline?repo=${project.id}&sample=${sample}`);
     if (ticket !== cityTicket || repo !== project) return;
     city.setData(data);
     citySnapshot = { project, sample };
@@ -127,17 +125,10 @@ function setCityMode(on: boolean): void {
     if (graph) history.setCurrent(graph.commit);
   }
 }
-let editing=false, draftId='', placementId='', storageWarning='';
-let baseGraph:Graph, baseLayout:LayoutResult;
+let editing=false, baseLayout:LayoutResult;
 let packages=new Map<string,PackageEdit>();
 let texts=new Map<string,CardText>(), placements=new Map<string,Placement>();
 
-async function api<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, {...options, headers: {'Content-Type': 'application/json', ...options.headers}});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
-  return data;
-}
 function setBusy(busy: boolean) {
   $('loading').hidden = !busy; app.setAttribute('aria-busy', String(busy));
   $<HTMLButtonElement>('edit-diagram').disabled=busy||!graph;
@@ -150,76 +141,70 @@ function showError(error: unknown) {
   $('error').textContent = error instanceof Error ? error.message : String(error);
   $('error').hidden = false; $('status').textContent = '载入失败 · 已保留上次成功视图'; setBusy(false);
 }
-function newRequest() {
-  controller?.abort(); controller = new AbortController(); generation++; layoutGeneration++; opening = true;
-  $('error').hidden = true; setBusy(true); $('status').textContent = '正在读取…';
-  return {ticket: generation, signal: controller.signal};
-}
-
 function layoutProject(project: Repo) {
   return JSON.stringify(project.language === 'java' ? [project.path, project.scope, 'java'] : [project.path, project.scope]);
 }
 
-async function openProject(path: string, scope: string, language: LanguageChoice) {
-  openingProject = true;
-  pendingCommit = undefined;
+function openProject(path: string, scope: string, language: LanguageChoice) {
   $('city-error').hidden = true;
-  const {ticket, signal} = newRequest();
-  try {
-    const next = await api<Repo>('/api/open', {method: 'POST', body: JSON.stringify({path, scope, language}), signal});
-    const initial = next.head;
-    const nextGraph = await api<Graph>(`/api/graph?repo=${next.id}&sha=${initial}`, {signal});
-    if (ticket !== generation) return;
-    $('status').textContent = '正在恢复或计算布局…';
-    const layout = await prepareView(next,nextGraph,layoutMode);
-    if (ticket !== generation) return;
-    repo = next; graph = undefined; selected = '';
-    displayedCommit = next.commits.find(commit => commit.sha === nextGraph.commit);
-    $('repo-path').setAttribute('title', path);
-    $('project-name').textContent = next.name;
-    $('project-language').textContent = next.language === 'java' ? 'Java' : 'Python';
-    $('project-language').hidden = false;
-    sourceGraph = nextGraph;
-    opening = false;
-    applyGraph(true,layout);
-    history.setRepo(next.id, nextGraph.commit);
-    $<HTMLButtonElement>('history-toggle').disabled = false;
-    $<HTMLButtonElement>('city-toggle').disabled = false;
-    if (cityOn) void loadCity();
-    void architecture.setProject(next.id, nextGraph);
-  } catch (error) {if (ticket === generation && !(error instanceof DOMException && error.name === 'AbortError')) {opening = false; showError(error);}}
-  finally {if (ticket === generation) openingProject = false;}
+  return loadGraph({path, scope, language});
 }
 
-async function openRevision(commit: Commit, expectedBaseline?: string) {
-  if (!repo || openingProject) return false;
-  const project = repo;
-  pendingCommit = commit;
-  const {ticket, signal} = newRequest();
+function openRevision(commit: Commit, expectedBaseline?: string) {
+  // A revision belongs to the current repository. A new repository takes precedence.
+  if (!repo || (pendingLoad && !pendingLoad.commit)) return false;
+  return loadGraph({repo, commit, expectedBaseline});
+}
+
+type Revision = { repo: Repo; commit: Commit; expectedBaseline?: string };
+async function loadGraph(target: Project | Revision) {
+  pendingLoad?.controller.abort();
+  const controller = new AbortController();
+  const {signal} = controller;
+  const commit = 'commit' in target ? target.commit : undefined;
+  pendingLoad = {controller, commit};
+  ++layoutGeneration;
+  setBusy(true);
+  $('error').hidden = true;
+  $('status').textContent = '正在读取…';
   try {
-    const next = await api<Graph>(`/api/graph?repo=${project.id}&sha=${commit.sha}`, {signal});
-    if (ticket !== generation) return false;
-    if (expectedBaseline && expectedBaseline !== next.baselineId) {
+    const project = 'repo' in target ? target.repo : await openRepository(target, signal);
+    const parsed = await getGraph(project, signal, commit?.sha);
+    if (signal.aborted) return false;
+    if ('expectedBaseline' in target && target.expectedBaseline && target.expectedBaseline !== parsed.baselineId)
       throw new Error('架构基准已更新，请重新载入项目。');
-    }
     $('status').textContent = '正在恢复或计算布局…';
-    const result = await prepareView(project,next,layoutMode);
-    if (ticket !== generation) return false;
-    displayedCommit = commit;
-    sourceGraph = next;
-    applyGraph(true,result);
-    history.setCurrent(commit.sha);
-    if (cityOn && citySnapshot?.project === project) city?.syncCommit(commit.sha, commit.date);
-    architecture.setGraph(next);
+    const layout = await prepareView(project, parsed, layoutMode);
+    if (signal.aborted) return false;
+
+    // Only publish a complete graph and layout, keeping the last view on failure.
+    repo = project;
+    sourceGraph = parsed;
+    displayedCommit = commit ?? project.commits.find(item => item.sha === parsed.commit);
+    if ('path' in target) {
+      selected = '';
+      $('repo-path').title = target.path;
+      $('project-name').textContent = project.name;
+      $('project-language').textContent = project.language === 'java' ? 'Java' : 'Python';
+      $('project-language').hidden = false;
+    }
+    applyGraph(true, layout);
+    if (commit) {
+      history.setCurrent(commit.sha);
+      if (cityOn && citySnapshot?.project === project) city?.syncCommit(commit.sha, commit.date);
+      architecture.setGraph(parsed);
+    } else {
+      history.setRepo(project.id, parsed.commit);
+      for (const id of ['history-toggle', 'city-toggle']) $<HTMLButtonElement>(id).disabled = false;
+      if (cityOn) void loadCity();
+      void architecture.setProject(project.id, parsed);
+    }
     return true;
   } catch (error) {
-    if (ticket === generation) showError(new Error(`提交 ${commit.sha.slice(0, 10)} · ${(error as Error).message}`));
+    if (!signal.aborted) showError(commit ? new Error(`提交 ${commit.sha.slice(0, 10)} · ${(error as Error).message}`) : error);
     return false;
   } finally {
-    if (ticket === generation) {
-      opening = false;
-      pendingCommit = undefined;
-    }
+    if (!signal.aborted) pendingLoad = undefined;
   }
 }
 
@@ -233,24 +218,22 @@ async function prepareView(project:Repo,parsed:Graph,mode:LayoutMode,candidate?:
   const view=projectStructure(parsed,structure);
   const result=await getLayout(projectKey,view,mode);
   const placementKey=view===parsed?result.key:await layoutFingerprint(projectKey,parsed,layoutVersion(mode));
-  return {...result,parsed,view,structure,raw,draftId:id,placementKey,warning:warning||result.warning};
+  return {...result,parsed,view,structure,raw,draftId:id,placementId:id+':'+placementKey,warning:warning||result.warning};
 }
 type LayoutResult=Awaited<ReturnType<typeof prepareView>>;
 function renderLayout(reset:boolean, result:LayoutResult){
   const next=result.view;
-  baseGraph=next;baseLayout=result;
-  draftId=result.draftId;
-  placementId=draftId+':'+result.placementKey;
-  texts=new Map();placements=new Map();packages=new Map();storageWarning='';
-  try{texts=readEntries(draftId,isCardText);placements=readEntries(placementId,isPlacement);packages=readEntries(placementId+':packages',isPackageEdit);}
-  catch{storageWarning='本地编辑草稿读取失败';}
+  baseLayout=result;
+  texts=new Map();placements=new Map();packages=new Map();
+  try{texts=readEntries(baseLayout.draftId,isCardText);placements=readEntries(baseLayout.placementId,isPlacement);packages=readEntries(baseLayout.placementId+':packages',isPackageEdit);}
+  catch{result.warning='本地编辑草稿读取失败';}
   const visibleIds=new Set(next.nodes.map(n=>n.id));
   for(const id of texts.keys())if(!visibleIds.has(id))texts.delete(id);
   for(const id of placements.keys())if(!visibleIds.has(id))placements.delete(id);
   graph={...next,nodes:next.nodes.map(n=>displayNode(n,texts.get(n.id)))};
   const layout=currentLayout();
   directionExceptions=inheritanceExceptions(next,layout);
-  scene.setGraph(graph,new Map(),reset,layout);
+  scene.setGraph(graph,reset,layout);
   $('viewport').dataset.layoutKey=result.key;
   $('viewport').dataset.layoutSource=result.source;
   $('viewport').dataset.layoutMode=layoutMode;
@@ -261,29 +244,38 @@ function renderLayout(reset:boolean, result:LayoutResult){
 }
 function finishLayout(next:Graph,result:LayoutResult){
   setBusy(false);
-  const layoutStatus=storageWarning||result.warning||(result.source==='cache'?'已恢复固定布局':'布局已生成并缓存');
+  const layoutStatus=result.warning||(result.source==='cache'?'已恢复固定布局':'布局已生成并缓存');
   const hasDraft=hasStructure(result.structure)||packages.size>0||texts.size>0||placements.size>0;
   $('status').textContent=`已就绪 · ${next.stats.files} 个文件 · ${layoutStatus}${hasDraft?' · 已载入类图草稿':''}`;
 }
-async function toggleForceLayout(requested:typeof forceModes[number]){
-  if(!repo||!graph?.nodes.length||app.getAttribute('aria-busy')==='true')return;
-  const next=baseLayout.parsed,mode=layoutMode===requested?'elk':requested,projectTicket=generation,ticket=++layoutGeneration;
-  setBusy(true);$('error').hidden=true;
-  $('status').textContent='正在恢复或计算布局…';
-  try{
-    const result=await prepareView(repo,next,mode);
-    if(ticket!==layoutGeneration||projectTicket!==generation)return;
-    layoutMode=mode;
-    applyGraph(false,result);
-    if(!layerRange.value)scene.fit();
-  }catch(error){if(ticket===layoutGeneration&&projectTicket===generation)showError(error);}
+async function changeLayout(next: Graph, mode: LayoutMode, reset: boolean) {
+  if (!repo || pendingLoad) return false;
+  const ticket = ++layoutGeneration;
+  setBusy(true);
+  $('error').hidden = true;
+  $('status').textContent = '正在恢复或计算布局…';
+  try {
+    const result = await prepareView(repo, next, mode);
+    if (ticket !== layoutGeneration) return false;
+    layoutMode = mode;
+    applyGraph(reset, result);
+    if (!reset && !layerRange.value) scene.fit();
+    return true;
+  } catch (error) {
+    if (ticket === layoutGeneration) showError(error);
+    return false;
+  }
+}
+function toggleForceLayout(requested: typeof forceModes[number]) {
+  if (graph?.nodes.length && app.getAttribute('aria-busy') !== 'true')
+    return changeLayout(baseLayout.parsed, layoutMode === requested ? 'elk' : requested, false);
 }
 function applyGraph(reset:boolean,result:LayoutResult) {
   const next=result.view,range=reset?null:layerRange.value;
-  const pending = next.pendingModules?.length || 0;
+  const pendingCount = next.pendingModules?.length || 0;
   const baseline = next.baselineKind === 'architecture' ? '架构基准' : '依赖基准';
   const unit = next.language === 'java' ? '包' : '模块';
-  $('changes').textContent = pending ? `${baseline} · ${pending} 个${unit}待分层` : baseline;
+  $('changes').textContent = pendingCount ? `${baseline} · ${pendingCount} 个${unit}待分层` : baseline;
   graph = next;
   renderLayout(reset,result);
   $('viewport').dataset.view = next.architectureId ? 'architecture' : 'dependency';
@@ -310,21 +302,35 @@ function layerLabel(layer: number) {
   return name && graph?.architectureId ? `L${layer} · ${name}` : name || `依赖层 L${layer}`;
 }
 function currentLayout(){
-  return packageLayout(editedLayout(baseLayout.layout,baseGraph.edges,placements),baseGraph.edges,packages);
+  return packageLayout(editedLayout(baseLayout.layout,baseLayout.view.edges,placements),baseLayout.view.edges,packages);
 }
 let selectedPackage='';
+function savePackage(key: string, value: PackageEdit | null, fit: boolean) {
+  try {
+    writeEntry(baseLayout.placementId + ':packages', key, value, isPackageEdit);
+  } catch {
+    return false;
+  }
+  if (value) packages.set(key, value);
+  else packages.delete(key);
+  const layout = currentLayout();
+  scene.setGraph(graph!, false, layout, fit);
+  directionExceptions = inheritanceExceptions(baseLayout.view, layout);
+  chooseRange(layerRange.value, false);
+  return true;
+}
+
 function inspectPackage(id:string,delta?:Placement){
-  const node=baseGraph.nodes.find(n=>n.id===id);if(!node)return;
+  const node=baseLayout.view.nodes.find(n=>n.id===id);if(!node)return;
   if(delta){
     const key=packageKey(node.layer,node.module);
     const box=scenePackage(node.layer,node.module);
     const prior=packages.get(key);
     const value={x:(prior?.x??0)+delta.x,z:(prior?.z??0)+delta.z,width:prior?.width??box.width,depth:prior?.depth??box.depth};
-    try{writeEntry(placementId+':packages',key,value,isPackageEdit);}
-    catch{$('status').textContent='包位置保存失败';return;}
-    packages.set(key,value);
-    const layout=currentLayout();scene.setGraph(graph!,new Map(),false,layout,false);
-    directionExceptions=inheritanceExceptions(baseGraph,layout);chooseRange(layerRange.value,false);
+    if (!savePackage(key, value, false)) {
+      $('status').textContent = '包位置保存失败';
+      return;
+    }
     $('status').textContent='包位置已保存';
   }
   selected='';selectedPackage=id;scene.select('');scene.highlightPackage(id);
@@ -340,11 +346,11 @@ function scenePackage(layer:number,module:string){
 }
 function editPackage(id:string){
   if(app.getAttribute('aria-busy')==='true')return;
-  const node=baseGraph.nodes.find(n=>n.id===id)!;
+  const node=baseLayout.view.nodes.find(n=>n.id===id)!;
   const key=packageKey(node.layer,node.module),context=baseLayout;
-  const cards=editedLayout(baseLayout.layout,baseGraph.edges,placements);
+  const cards=editedLayout(baseLayout.layout,baseLayout.view.edges,placements);
   const group=cards.boards.find(b=>b.layer===node.layer)!.modules.find(g=>g.module===node.module)!;
-  const actual=currentLayout().boards.find(b=>b.layer===node.layer)!.modules.find(g=>g.module===node.module)!;
+  const actual=scenePackage(node.layer,node.module);
   const dialog=$<HTMLDialogElement>('structure-dialog');
   dialog.innerHTML=`<form class="card-form"><h2 id="structure-title">调整包布局</h2><p>${escapeHTML(node.module||'根模块')} · L${node.layer}</p>
     ${(['x','z','width','depth'] as const).map((field,i)=>`<label>${['中心 X','中心 Z','宽度','深度'][i]}<input type="number" step="any" required name="${field}" value="${actual[field]}" ${i>1?'min="0.1"':''}></label>`).join('')}
@@ -352,13 +358,13 @@ function editPackage(id:string){
   const form=dialog.querySelector('form')!;
   function save(value:PackageEdit|null){
     if(context!==baseLayout||app.getAttribute('aria-busy')==='true'){dialog.close();return;}
-    try{writeEntry(placementId+':packages',key,value,isPackageEdit);}
-    catch{const error=form.querySelector<HTMLElement>('[role=alert]')!;error.hidden=false;error.textContent='包布局保存失败';return;}
-    if(value)packages.set(key,value);else packages.delete(key);
-    const layout=currentLayout();
-    scene.setGraph(graph!,new Map(),false,layout);
-    directionExceptions=inheritanceExceptions(baseGraph,layout);
-    chooseRange(layerRange.value,false);if(selectedPackage)inspectPackage(id);else inspect(id);
+    if (!savePackage(key, value, true)) {
+      const error = form.querySelector<HTMLElement>('[role=alert]')!;
+      error.hidden = false;
+      error.textContent = '包布局保存失败';
+      return;
+    }
+    if(selectedPackage)inspectPackage(id);else inspect(id);
     $('status').textContent=value?'包布局已保存':'已恢复包的自动布局';dialog.close();
   }
   form.onsubmit=e=>{e.preventDefault();const data=new FormData(form);
@@ -369,11 +375,11 @@ function editPackage(id:string){
   dialog.showModal();
 }
 function savePlacement(id:string,value:Placement|null){
-  const node=baseGraph.nodes.find(n=>n.id===id)!;
+  const node=baseLayout.view.nodes.find(n=>n.id===id)!;
   const offset=packages.get(packageKey(node.layer,node.module));
   if(value&&offset)value={x:value.x-offset.x,z:value.z-offset.z};
   try{
-    writeEntry(placementId,id,value,isPlacement);
+    writeEntry(baseLayout.placementId,id,value,isPlacement);
     if(value)placements.set(id,value);else placements.delete(id);
   }catch{
     scene.applyPlacement(currentLayout(),id);
@@ -381,14 +387,14 @@ function savePlacement(id:string,value:Placement|null){
   }
   const layout=currentLayout();
   scene.applyPlacement(layout,id);
-  directionExceptions=inheritanceExceptions(baseGraph,layout);
+  directionExceptions=inheritanceExceptions(baseLayout.view,layout);
   chooseRange(layerRange.value,false);
   $('status').textContent=value?'类框位置已保存':'已恢复自动位置';
 }
 
 function saveText(id:string,value:CardText|null){
-  const original=baseGraph.nodes.find(n=>n.id===id)!;
-  try{writeEntry(draftId,id,value,isCardText);}
+  const original=baseLayout.view.nodes.find(n=>n.id===id)!;
+  try{writeEntry(baseLayout.draftId,id,value,isCardText);}
   catch{$('status').textContent='类框内容保存失败，请检查浏览器本地存储';return false;}
   if(value)texts.set(id,value);else texts.delete(id);
   const node=displayNode(original,value??undefined);
@@ -400,13 +406,13 @@ function saveText(id:string,value:CardText|null){
 
 async function editStructure(edit:StructureEdit){
   if(!repo||!graph||!editing||app.getAttribute('aria-busy')==='true')throw new Error('请等待当前操作完成。');
-  const prior=baseLayout,projectTicket=generation,ticket=++layoutGeneration;
+  const prior=baseLayout,ticket=++layoutGeneration;
   const next=changeStructure(prior.structure,prior.parsed,graph,edit);
   setBusy(true);
   $('status').textContent='正在更新草稿布局…';
   try{
     const result=await prepareView(repo,prior.parsed,layoutMode,next);
-    if(projectTicket!==generation||ticket!==layoutGeneration)throw new Error('当前视图已切换。');
+    if(ticket!==layoutGeneration)throw new Error('当前视图已切换。');
     const key=prior.draftId+':structure';
     if(localStorage.getItem(key)!==prior.raw)throw new Error('另一页面已更新草稿，请刷新后再编辑。');
     result.raw=hasStructure(next)?JSON.stringify(next):null;
@@ -416,7 +422,7 @@ async function editStructure(edit:StructureEdit){
     if(edit.type==='add'){inspect(edit.node.id);scene.focus(edit.node.id);}
     $('status').textContent=edit.type==='reset'?'已恢复源码结构':'类图结构已保存';
   }catch(error){
-    if(projectTicket===generation&&ticket===layoutGeneration){setBusy(false);$('status').textContent=(error as Error).message;}
+    if(ticket===layoutGeneration){setBusy(false);$('status').textContent=(error as Error).message;}
     throw error;
   }
 }
@@ -472,9 +478,9 @@ function inspect(id: string) {
     });
     $('edit-content').onclick=()=>{
       if(app.getAttribute('aria-busy')==='true')return;
-      const original=baseGraph.nodes.find(n=>n.id===id)!,context=draftId;
+      const original=baseLayout.view.nodes.find(n=>n.id===id)!,context=baseLayout.draftId;
       editCard($<HTMLDialogElement>('edit-card-dialog'),texts.get(id)??originalText(original),
-        draft=>context===draftId&&saveText(id,draft));
+        draft=>context===baseLayout.draftId&&saveText(id,draft));
     };
     $('reset-position').onclick=()=>{if(app.getAttribute('aria-busy')==='true')return;savePlacement(id,null);inspect(id);};
     $('reset-content').onclick=()=>{if(app.getAttribute('aria-busy')!=='true')saveText(id,null);};
@@ -524,26 +530,17 @@ async function start() {
     scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;},savePlacement,inspectPackage);
     layerRange = new LayerRange($('layer-range'),chooseRange);
     history = new HistoryPanel($('commit-history'), commit => void openRevision(commit),
-      (id, offset, refresh) => api<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));
+      (id, offset, refresh) => request<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));
     $('history-toggle').onclick = () => $('history-toggle').setAttribute('aria-expanded', String(history.show()));
     $('city-toggle').onclick = () => setCityMode(!cityOn);
     architecture = new ArchitecturePanel($('architecture-panel'), async plan => {
       if (plan?.baselineId) {
-        if (graph?.baselineId === plan.baselineId && !opening) return true;
-        const commit = pendingCommit ?? displayedCommit;
+        if (graph?.baselineId === plan.baselineId && !pendingLoad) return true;
+        const commit = pendingLoad?.commit ?? displayedCommit;
         return commit ? openRevision(commit, plan.baselineId) : false;
       }
-      if (!sourceGraph || !repo || opening) return false;
-      const ticket = ++layoutGeneration, projectTicket = generation;
-      const next = plan ? applyArchitecture(sourceGraph, plan) : sourceGraph;
-      setBusy(true); $('error').hidden = true; $('status').textContent = '正在恢复或计算布局…';
-      try {
-        const result = await prepareView(repo,next,layoutMode);
-        if (ticket !== layoutGeneration || projectTicket !== generation) return false;
-        applyGraph(true,result);
-        return true;
-      } catch(error) {if(ticket === layoutGeneration && projectTicket === generation) showError(error);}
-      return false;
+      if (!sourceGraph) return false;
+      return changeLayout(plan ? applyArchitecture(sourceGraph, plan) : sourceGraph, layoutMode, true);
     }, layer => chooseLayer(layer));
     for(const mode of forceModes) $(`${mode}-layout`).onclick=()=>void toggleForceLayout(mode);
     $('add-class').onclick=()=>openStructureForm(true);
@@ -598,7 +595,7 @@ async function start() {
       if (e.key === '/' && !cityOn && !(e.target instanceof HTMLInputElement)) {e.preventDefault(); $('search').focus();}
       if (e.key === 'Escape') {$('search-results').hidden = true;}
     });
-    const config = await api<{samplePath: string; initialPath: string; initialScope: string; initialLanguage?: LanguageChoice}>('/api/config');
+    const config = await getConfig();
     const source = sessionStorage.getItem('studio:project');
     if (source) {
       const project = JSON.parse(source);
@@ -611,5 +608,5 @@ async function start() {
     await openProject(config.initialPath, config.initialScope, language.value as LanguageChoice);
   } catch (error) {showError(error instanceof Error && /WebGL/.test(error.message) ? new Error('浏览器无法创建 WebGL 2 场景，请启用硬件加速或使用支持 WebGL 2 的浏览器。') : error);}
 }
-window.addEventListener('pagehide', () => {controller?.abort(); scene?.dispose(); city?.dispose();});
+window.addEventListener('pagehide', () => {pendingLoad?.controller.abort(); scene?.dispose(); city?.dispose();});
 void start();

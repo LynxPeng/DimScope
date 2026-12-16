@@ -1,3 +1,4 @@
+import { dispose } from '../shared/dispose';
 import { VectorPanel, type VectorMesh, installPanelText } from '../vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -30,20 +31,20 @@ export interface CityParams {
 }
 
 interface Building {
-  id: string; mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; district: District; reg: CityRegistryEntry;
-  fp: number; h: number; x: number; z: number;
-  tFp: number; tH: number; tX: number; tZ: number;
-  tColor: THREE.Color; color: THREE.Color;
-  tOpacity: number; tEmissive: number; tWire: boolean; tVisible: boolean;
+  id: string;
+  mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  district: District;
+  registry: CityRegistryEntry;
+  target: { x: number; z: number; height: number; footprint: number };
+  appearance: { color: THREE.Color; opacity: number; wire: boolean; emissive: number; visible: boolean };
 }
 interface District {
-  pkg: string; short: string; ids: string[]; hue: number; color: THREE.Color;
-  plate: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>; edges: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; label: VectorMesh;
-  cx: number; cz: number; w: number; d: number;
+  short: string; ids: string[]; color: THREE.Color;
+  plate: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>; label: VectorMesh;
 }
 interface Beacon { beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>; ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; life: number; ttl: number; active: boolean; baseScale: number }
 
-const KIND_COLORS: Record<string, number> = { class: 0x2dd4bf, interface: 0x60a5fa, enum: 0xfbbf24, record: 0xa3e635, annotation: 0xfb4d6d };
+export const KIND_COLORS: Record<string, string> = { class: '#2dd4bf', interface: '#60a5fa', enum: '#fbbf24', record: '#a3e635', annotation: '#fb4d6d' };
 const EDGE_COLORS: Record<string, number> = { inherits: 0xfbbf24, implements: 0x22d3ee, references: 0x54688f };
 const HEIGHT_FACTOR: Record<HeightMetric, number> = { m: 0.52, a: 0.75, loc: 0.05, touches: 0.85 };
 const GHOST_FUTURE = new THREE.Color(0x8b5cf6);
@@ -112,7 +113,7 @@ export class CityScene {
   };
   data: CityData | null = null;
   frame = 0;
-  readonly buildings = new Map<string, Building>();
+  private readonly buildings = new Map<string, Building>();
   readonly districts = new Map<string, District>();
   readonly cumTouches = new Map<string, Uint16Array>();
   hoverId: string | null = null;
@@ -141,7 +142,7 @@ export class CityScene {
   private touchFrames = new Map<string, number[]>();
   private maxTouches = 1;
   private edgeSig = '';
-  private camAnim: { t: number; dur: number; fp: THREE.Vector3; tp: THREE.Vector3; ft: THREE.Vector3; tt: THREE.Vector3 } | null = null;
+  private camAnim: { t: number; dur: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
   private homePos = new THREE.Vector3(46, 38, 52);
   private homeTarget = new THREE.Vector3(0, 4, 0);
   private container: HTMLElement;
@@ -334,7 +335,7 @@ export class CityScene {
       const short = pkg.startsWith(prefix) ? pkg.slice(prefix.length) : pkg;
       const label = districtLabel(`${short || '(default)'}  ·  ${ids.length}`, '#' + color.getHexString());
       this.cityGroup.add(plate, label);
-      this.districts.set(pkg, { pkg, short, ids, hue, color, plate, edges, label, cx: 0, cz: 0, w: 1, d: 1 });
+      this.districts.set(pkg, { short, ids, color, plate, label });
     });
 
     let fi = 0;
@@ -350,16 +351,15 @@ export class CityScene {
       mesh.userData.id = id;
       this.cityGroup.add(mesh);
       this.buildings.set(id, {
-        id, mesh, mat, district: this.districts.get(r.pkg)!, reg: r,
-        fp: 2, h: 0.01, x: 0, z: 0, tFp: 2, tH: 0.01, tX: 0, tZ: 0,
-        tColor: new THREE.Color(0x2dd4bf), color: new THREE.Color(0x2dd4bf),
-        tOpacity: 1, tEmissive: 0.5, tWire: false, tVisible: true,
+        id, mesh, district: this.districts.get(r.pkg)!, registry: r,
+        target: { x: 0, z: 0, height: 0.01, footprint: 2 },
+        appearance: { color: mat.color.clone(), opacity: 1, wire: false, emissive: 0.5, visible: true },
       });
     }
     this.layout();
     this.updateAutoBoost();
     this.setFrame(0, { instant: true });
-    const radius = this.cityRadius();
+    const radius = this.cityRadius;
     this.homeTarget.set(0, Math.min(8, radius * 0.12), 0);
     this.homePos.set(radius * 1.17, radius * 0.94, radius * 1.4);
     this.camera.position.copy(this.homePos);
@@ -367,61 +367,53 @@ export class CityScene {
     this.controls.update();
   }
 
-  private cityRadius(): number {
-    let r = 18;
-    for (const d of this.districts.values()) r = Math.max(r, Math.hypot(d.cx + d.w / 2, d.cz + d.d / 2));
-    return r;
-  }
+  private cityRadius = 18;
 
   private layout(): void {
-    const p = this.params;
-    const fpOf = (r: CityRegistryEntry) => Math.min(4.4, 1.35 + 0.5 * Math.sqrt(Math.max(1, p.footprintMetric === 'a' ? r.maxA : r.maxM)));
-    const cells: { d: District; cell: number; cols: number; w: number; dep: number }[] = [];
-    let totalArea = 0;
-    for (const d of this.districts.values()) {
-      const maxFp = Math.max(...d.ids.map(id => fpOf(this.data!.registry[id])));
-      const cell = maxFp + 1.2 * p.spacing;
-      const cols = Math.max(1, Math.ceil(Math.sqrt(d.ids.length * 1.6)));
-      const rows = Math.ceil(d.ids.length / cols);
-      const w = cols * cell + 3.2, dep = rows * cell + 3.2;
-      cells.push({ d, cell, cols, w, dep });
-      totalArea += w * dep;
-    }
-    cells.sort((a, b) => b.w * b.dep - a.w * a.dep);
-    const rowLimit = Math.sqrt(totalArea) * 1.45;
-    let x = 0, z = 0, rowH = 0;
-    for (const c of cells) {
-      if (x > 0 && x + c.w > rowLimit) { x = 0; z += rowH + 2.6 * p.spacing; rowH = 0; }
-      c.d.cx = x + c.w / 2;
-      c.d.cz = z + c.dep / 2;
-      c.d.w = c.w; c.d.d = c.dep;
-      c.d.plate.scale.set(c.w, 1, c.dep);
-      c.d.plate.position.set(c.d.cx, 0.09, c.d.cz);
-      c.d.label.position.set(c.d.cx - c.w / 2 + 4.4, 1.15, c.d.cz + c.dep / 2 + 0.4);
-      c.d.label.visible = p.labels;
-      c.d.ids.forEach((id, i) => {
-        const b = this.buildings.get(id)!;
-        b.tFp = fpOf(b.reg);
-        b.tX = x + 1.6 + (i % c.cols) * c.cell + c.cell / 2;
-        b.tZ = z + 1.6 + Math.floor(i / c.cols) * c.cell + c.cell / 2;
-      });
-      x += c.w + 2.6 * p.spacing;
-      rowH = Math.max(rowH, c.dep);
-    }
-    const bounds = new THREE.Box2();
-    for (const c of cells) {
-      bounds.expandByPoint(new THREE.Vector2(c.d.cx - c.w / 2, c.d.cz - c.dep / 2));
-      bounds.expandByPoint(new THREE.Vector2(c.d.cx + c.w / 2, c.d.cz + c.dep / 2));
-    }
-    const center = bounds.getCenter(new THREE.Vector2());
-    for (const c of cells) {
-      c.d.cx -= center.x; c.d.cz -= center.y;
-      c.d.plate.position.set(c.d.cx, 0.09, c.d.cz);
-      c.d.label.position.set(c.d.cx - c.w / 2 + 4.4, 1.15, c.d.cz + c.dep / 2 + 0.4);
-      for (const id of c.d.ids) {
-        const b = this.buildings.get(id)!;
-        b.tX -= center.x; b.tZ -= center.y;
+    const { spacing, footprintMetric, labels } = this.params;
+    const gap = 2.6 * spacing;
+    const parcels = Array.from(this.districts.values(), district => {
+      let maxSize = 0;
+      for (const id of district.ids) {
+        const { target, registry } = this.buildings.get(id)!;
+        const count = footprintMetric === 'a' ? registry.maxA : registry.maxM;
+        target.footprint = Math.min(4.4, 1.35 + 0.5 * Math.sqrt(Math.max(1, count)));
+        maxSize = Math.max(maxSize, target.footprint);
       }
+      const cell = maxSize + 1.2 * spacing;
+      const columns = Math.max(1, Math.ceil(Math.sqrt(district.ids.length * 1.6)));
+      const width = columns * cell + 3.2;
+      const depth = Math.ceil(district.ids.length / columns) * cell + 3.2;
+      return { district, cell, columns, width, depth, area: width * depth, left: 0, top: 0 };
+    }).sort((a, b) => b.area - a.area);
+
+    const rowLimit = Math.sqrt(parcels.reduce((sum, parcel) => sum + parcel.area, 0)) * 1.45;
+    let left = 0, top = 0, rowDepth = 0, right = 0;
+    for (const parcel of parcels) {
+      if (left > 0 && left + parcel.width > rowLimit) {
+        top += rowDepth + gap;
+        left = rowDepth = 0;
+      }
+      parcel.left = left;
+      parcel.top = top;
+      right = Math.max(right, left + parcel.width);
+      left += parcel.width + gap;
+      rowDepth = Math.max(rowDepth, parcel.depth);
+    }
+
+    this.cityRadius = 18;
+    for (const { district, cell, columns, width, depth, left, top: start } of parcels) {
+      const x = left - right / 2, z = start - (top + rowDepth) / 2;
+      this.cityRadius = Math.max(this.cityRadius, Math.hypot(x + width, z + depth));
+      district.plate.scale.set(width, 1, depth);
+      district.plate.position.set(x + width / 2, 0.09, z + depth / 2);
+      district.label.position.set(x + 4.4, 1.15, z + depth + 0.4);
+      district.label.visible = labels;
+      district.ids.forEach((id, i) => {
+        const { target } = this.buildings.get(id)!;
+        target.x = x + 1.6 + (i % columns + 0.5) * cell;
+        target.z = z + 1.6 + (Math.floor(i / columns) + 0.5) * cell;
+      });
     }
     this.edgeSig = '';
   }
@@ -432,7 +424,7 @@ export class CityScene {
     const vals = Object.keys(last.classes).map(id => this.metricValue(id, n - 1)).sort((a, b) => a - b);
     const median = vals.length ? vals[Math.floor(vals.length / 2)] : 1;
     const raw = 0.55 + median * HEIGHT_FACTOR[this.params.heightMetric];
-    this.autoBoost = Math.min(3.5, Math.max(0.7, (this.cityRadius() * 0.18) / Math.max(0.5, raw)));
+    this.autoBoost = Math.min(3.5, Math.max(0.7, (this.cityRadius * 0.18) / Math.max(0.5, raw)));
   }
 
   metricValue(id: string, idx: number): number {
@@ -445,12 +437,12 @@ export class CityScene {
     return last ? last[mi] : 1;
   }
 
-  private appearance(b: Building, idx: number): { color: THREE.Color; opacity: number; wire: boolean; emissive: number; visible: boolean } {
+  private appearance(b: Building, idx: number): Building['appearance'] {
     const p = this.params;
-    const r = b.reg;
+    const r = b.registry;
     const snap = this.data!.timeline[idx];
     const alive = !!snap.classes[b.id];
-    const out = { color: new THREE.Color(), opacity: 1, wire: false, emissive: 0.5, visible: true };
+    const out = { color: b.appearance.color, opacity: 1, wire: false, emissive: 0.5, visible: true };
     if (r.first > idx) {
       out.color.copy(GHOST_FUTURE); out.wire = true; out.opacity = p.ghostOpacity; out.emissive = 0.55;
       out.visible = p.ghostOpacity > 0.005;
@@ -480,7 +472,7 @@ export class CityScene {
         break;
       }
       case 'kind':
-        out.color.setHex(KIND_COLORS[r.kind] ?? 0x2dd4bf);
+        out.color.set(KIND_COLORS[r.kind] ?? KIND_COLORS.class);
         out.emissive = 0.7;
         break;
       case 'district':
@@ -511,25 +503,10 @@ export class CityScene {
       const app = this.appearance(b, idx);
       const alive = !!snap.classes[b.id];
       let h = (0.55 + this.metricValue(b.id, idx) * HEIGHT_FACTOR[p.heightMetric] * p.heightScale) * this.autoBoost;
-      if (!alive && b.reg.first <= idx) h = Math.max(0.3, h * 0.1);
-      b.tH = Math.min(60, h);
-      b.tColor.copy(app.color);
-      b.tOpacity = app.opacity;
-      b.tEmissive = app.emissive;
-      b.tWire = app.wire;
-      b.tVisible = app.visible;
-      if (opts.instant) {
-        b.h = b.tH; b.fp = b.tFp; b.x = b.tX; b.z = b.tZ;
-        b.color.copy(b.tColor);
-        b.mat.opacity = b.tOpacity;
-        b.mat.emissiveIntensity = b.tEmissive;
-        b.mat.wireframe = b.tWire;
-        b.mesh.visible = b.tVisible;
-        b.mesh.position.set(b.x, 0.18, b.z);
-        b.mesh.scale.set(b.fp, Math.max(0.01, b.h), b.fp);
-        b.mat.color.copy(b.color);
-        b.mat.emissive.copy(b.color);
-      }
+      if (!alive && b.registry.first <= idx) h = Math.max(0.3, h * 0.1);
+      b.target.height = Math.min(60, h);
+      b.appearance = app;
+      if (opts.instant) this.updateBuilding(b, 1);
     }
     this.rebuildEdges();
     if (opts.pulse) {
@@ -551,10 +528,10 @@ export class CityScene {
       slot.beam.visible = slot.ring.visible = true;
       slot.beam.material.color.copy(color);
       slot.ring.material.color.copy(color);
-      slot.beam.position.set(b.tX, 0.2, b.tZ);
-      slot.beam.scale.set(1, Math.max(4, b.tH + 5), 1);
-      slot.ring.position.set(b.tX, 0.24, b.tZ);
-      slot.baseScale = Math.max(1, b.tFp * 0.8);
+      slot.beam.position.set(b.target.x, 0.2, b.target.z);
+      slot.beam.scale.set(1, Math.max(4, b.target.height + 5), 1);
+      slot.ring.position.set(b.target.x, 0.24, b.target.z);
+      slot.baseScale = Math.max(1, b.target.footprint * 0.8);
       slot.ring.scale.setScalar(slot.baseScale);
     }
   }
@@ -562,36 +539,27 @@ export class CityScene {
   private rebuildEdges(): void {
     const p = this.params;
     if (!this.data || p.edgeMode === 'none') {
-      this.disposeEdges();
+      dispose(this.edgeGroup);
       this.edgeSig = 'none';
       return;
     }
     const sig = `${p.edgeMode}|${this.frame}|${p.spacing}|${p.heightScale}|${p.footprintMetric}|${p.heightMetric}`;
     if (sig === this.edgeSig) return;
     this.edgeSig = sig;
-    this.disposeEdges();
+    dispose(this.edgeGroup);
     const kinds = p.edgeMode === 'all' ? ['inherits', 'implements', 'references'] : ['inherits', 'implements'];
     for (const [s, t, kind] of this.data.timeline[this.frame].edges) {
       if (!kinds.includes(kind)) continue;
       const bs = this.buildings.get(s), bt = this.buildings.get(t);
-      if (!bs || !bt || !bs.tVisible || !bt.tVisible) continue;
-      if (bs.reg.first > this.frame || bt.reg.first > this.frame) continue;
-      const a = new THREE.Vector3(bs.tX, bs.tH + 0.4, bs.tZ);
-      const b = new THREE.Vector3(bt.tX, bt.tH + 0.4, bt.tZ);
+      if (!bs || !bt || !bs.appearance.visible || !bt.appearance.visible) continue;
+      if (bs.registry.first > this.frame || bt.registry.first > this.frame) continue;
+      const a = new THREE.Vector3(bs.target.x, bs.target.height + 0.4, bs.target.z);
+      const b = new THREE.Vector3(bt.target.x, bt.target.height + 0.4, bt.target.z);
       const mid = a.clone().add(b).multiplyScalar(0.5);
       mid.y += a.distanceTo(b) * 0.22 + 2;
       const geo = new THREE.BufferGeometry().setFromPoints(new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(22));
       const mat = new THREE.LineBasicMaterial({ color: EDGE_COLORS[kind] ?? 0x54688f, transparent: true, opacity: kind === 'references' ? 0.16 : 0.4, depthWrite: false });
       this.edgeGroup.add(new THREE.Line(geo, mat));
-    }
-  }
-
-  private disposeEdges(): void {
-    for (const child of [...this.edgeGroup.children]) {
-      const line = child as THREE.Line;
-      line.geometry.dispose();
-      (line.material as THREE.Material).dispose();
-      this.edgeGroup.remove(child);
     }
   }
 
@@ -629,14 +597,14 @@ export class CityScene {
   focus(id: string): void {
     const b = this.buildings.get(id);
     if (!b) return;
-    const target = new THREE.Vector3(b.tX, Math.min(10, b.tH * 0.5), b.tZ);
+    const target = new THREE.Vector3(b.target.x, Math.min(10, b.target.height * 0.5), b.target.z);
     this.animateCam(target.clone().add(new THREE.Vector3(13, 11, 15)), target, 0.8);
   }
 
   resetView(): void { this.animateCam(this.homePos.clone(), this.homeTarget.clone(), 0.9); }
 
   private animateCam(pos: THREE.Vector3, target: THREE.Vector3, dur: number): void {
-    this.camAnim = { t: 0, dur, fp: this.camera.position.clone(), tp: pos, ft: this.controls.target.clone(), tt: target };
+    this.camAnim = { t: 0, dur, fromPosition: this.camera.position.clone(), toPosition: pos, fromTarget: this.controls.target.clone(), toTarget: target };
   }
 
   screenshot(): string {
@@ -644,24 +612,39 @@ export class CityScene {
     return this.renderer.domElement.toDataURL('image/png');
   }
 
+  private updateBuilding({ id, mesh, target, appearance }: Building, progress: number, time?: number) {
+    const { material, position, scale } = mesh;
+    const lerp = THREE.MathUtils.lerp;
+    position.set(lerp(position.x, target.x, progress), 0.18, lerp(position.z, target.z, progress));
+    scale.x = scale.z = lerp(scale.x, target.footprint, progress);
+    scale.y = Math.max(0.01, lerp(scale.y, target.height, progress));
+    material.color.lerp(appearance.color, progress);
+    material.emissive.copy(material.color);
+    material.opacity = lerp(material.opacity, appearance.opacity, progress);
+    let glow = appearance.emissive;
+    if (time !== undefined) {
+      if (id === this.hoverId) glow += 0.55;
+      if (id === this.selectedId) glow += 0.4 + 0.18 * Math.sin(time * 4.2);
+    }
+    material.emissiveIntensity = lerp(material.emissiveIntensity, glow, Math.min(1, progress * 2));
+    material.wireframe = appearance.wire;
+    material.depthWrite = material.opacity > 0.55;
+    mesh.visible = appearance.visible || (time !== undefined && material.opacity > 0.01);
+  }
+
   private clearCity(): void {
     for (const b of this.buildings.values()) {
-      b.mat.dispose();
+      b.mesh.material.dispose();
       this.cityGroup.remove(b.mesh);
     }
     this.buildings.clear();
     for (const d of this.districts.values()) {
-      d.plate.geometry.dispose();
-      d.plate.material.dispose();
-      d.edges.geometry.dispose();
-      d.edges.material.dispose();
-      d.label.disposeText();
-      d.label.geometry.dispose();
-      d.label.material.dispose();
+      dispose(d.plate);
+      dispose(d.label);
       this.cityGroup.remove(d.plate, d.label);
     }
     this.districts.clear();
-    this.disposeEdges();
+    dispose(this.edgeGroup);
     this.edgeSig = '';
     for (const s of this.beacons) { s.active = false; s.beam.visible = s.ring.visible = false; }
   }
@@ -675,37 +658,18 @@ export class CityScene {
       a.t += dt;
       const u = Math.min(1, a.t / a.dur);
       const e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-      this.camera.position.lerpVectors(a.fp, a.tp, e);
-      this.controls.target.lerpVectors(a.ft, a.tt, e);
+      this.camera.position.lerpVectors(a.fromPosition, a.toPosition, e);
+      this.controls.target.lerpVectors(a.fromTarget, a.toTarget, e);
       if (u >= 1) this.camAnim = null;
     }
     this.controls.update();
-    for (const b of this.buildings.values()) {
-      b.h += (b.tH - b.h) * k;
-      b.fp += (b.tFp - b.fp) * k;
-      b.x += (b.tX - b.x) * k;
-      b.z += (b.tZ - b.z) * k;
-      b.color.lerp(b.tColor, k);
-      const m = b.mat;
-      m.opacity += (b.tOpacity - m.opacity) * k;
-      let em = b.tEmissive;
-      if (b.id === this.hoverId) em += 0.55;
-      if (b.id === this.selectedId) em += 0.4 + 0.18 * Math.sin(t * 4.2);
-      m.emissiveIntensity += (em - m.emissiveIntensity) * Math.min(1, k * 2);
-      m.wireframe = b.tWire;
-      m.color.copy(b.color);
-      m.emissive.copy(b.color);
-      m.depthWrite = m.opacity > 0.55;
-      b.mesh.visible = b.tVisible || m.opacity > 0.01;
-      b.mesh.position.set(b.x, 0.18, b.z);
-      b.mesh.scale.set(b.fp, Math.max(0.01, b.h), b.fp);
-    }
+    for (const building of this.buildings.values()) this.updateBuilding(building, k, t);
     if (this.selectedId) {
       const b = this.buildings.get(this.selectedId);
       if (b) {
         this.selRing.visible = true;
-        this.selRing.position.set(b.x, 0.26, b.z);
-        this.selRing.scale.setScalar(b.fp * (1.15 + 0.08 * Math.sin(t * 3)));
+        this.selRing.position.set(b.mesh.position.x, 0.26, b.mesh.position.z);
+        this.selRing.scale.setScalar(b.mesh.scale.x * (1.15 + 0.08 * Math.sin(t * 3)));
         this.selRing.material.opacity = 0.65 + 0.25 * Math.sin(t * 3);
       }
     }

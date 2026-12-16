@@ -1,12 +1,23 @@
-import { CityScene } from './scene';
-import type { CityData, CityParams, ColorMode, HeightMetric } from './scene';
+import { escapeHTML } from '../shared/dom';
+import { CityScene, KIND_COLORS } from './scene';
+import type { CityData, CityParams, HeightMetric } from './scene';
 import './city.css';
 
 const METRIC_NAMES: Record<HeightMetric, string> = { m: '方法数', a: '属性数', loc: '代码行数', touches: '累计变更' };
 const KIND_NAMES: Record<string, string> = { class: '类', interface: '接口', enum: '枚举', record: '记录', annotation: '注解' };
-const KIND_COLORS: Record<string, string> = { class: '#2dd4bf', interface: '#60a5fa', enum: '#fbbf24', record: '#a3e635', annotation: '#fb4d6d' };
-const escapeHTML = (value: unknown) => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const fmtDate = (iso: string) => (iso || '').slice(0, 10);
+
+function slider(id: string, key: keyof CityParams, label: string, min: number, max: number, step: number, hint = '') {
+  return `<div class="cv-field" id="cv-field-${id}"><label for="cv-${id}">${label}<output id="cv-out-${id}"></output></label>
+    <input type="range" id="cv-${id}" data-param="${key}" min="${min}" max="${max}" step="${step}">
+    ${hint ? `<p class="cv-hint">${hint}</p>` : ''}</div>`;
+}
+
+function formatParam(key: keyof CityParams, value: number) {
+  if (key === 'window') return `${value} 帧`;
+  if (key === 'ghostOpacity' || key === 'bloom') return value.toFixed(2);
+  return `${value.toFixed(1)}×`;
+}
 
 export interface CityViewCallbacks {
   onCommit?: (sha: string) => void;
@@ -22,7 +33,6 @@ export class CityView {
   private playing = false;
   private loop = true;
   private speed = 1500;
-  private refIdx: number | null = null;
   private selected: string | null = null;
   private dragging = false;
   private wasPlaying = false;
@@ -59,32 +69,32 @@ export class CityView {
       <aside id="cv-panel" aria-label="城市可视化控制面板">
         <section>
           <h2><i class="cv-tick t-time"></i>时间编码<em>t-dimension</em></h2>
-          <div class="cv-field"><label for="cv-color-mode">颜色语义</label><div class="cv-select"><select id="cv-color-mode">
+          <div class="cv-field"><label for="cv-color-mode">颜色语义</label><div class="cv-select"><select id="cv-color-mode" data-param="colorMode">
             <option value="recency" selected>修改新近度（热→冷）</option><option value="churn">累计变更频率</option>
             <option value="delta">对比基准 Δ（双时点）</option><option value="kind">类型（类/接口/枚举…）</option>
             <option value="district">街区归属</option></select></div></div>
-          <div class="cv-field" id="cv-field-window"><label for="cv-window">新近窗口<output id="cv-out-window">5 帧</output></label><input type="range" id="cv-window" min="1" max="12" step="1" value="5"></div>
-          <div class="cv-field"><label for="cv-ghost">幽灵透明度<output id="cv-out-ghost">0.22</output></label><input type="range" id="cv-ghost" min="0" max="0.6" step="0.02" value="0.22"><p class="cv-hint">紫色线框 = 尚未诞生 · 红色残影 = 已拆除</p></div>
+          ${slider('window', 'window', '新近窗口', 1, 12, 1)}
+          ${slider('ghost', 'ghostOpacity', '幽灵透明度', 0, 0.6, 0.02, '紫色线框 = 尚未诞生 · 红色残影 = 已拆除')}
           <div class="cv-field"><label>对比基准时点</label><div class="cv-ref-row"><button id="cv-pin" class="cv-mini">钉住当前帧</button><button id="cv-unpin" class="cv-mini ghost" disabled>清除</button></div><p id="cv-ref-info" class="cv-hint">未设置 · 切到「对比基准 Δ」前请先钉住</p></div>
         </section>
         <section>
           <h2><i class="cv-tick t-form"></i>形态映射<em>geometry</em></h2>
           <div class="cv-grid2">
-            <div class="cv-field"><label for="cv-height">楼高</label><div class="cv-select"><select id="cv-height"><option value="m" selected>方法数</option><option value="a">属性数</option><option value="loc">代码行数</option><option value="touches">累计变更</option></select></div></div>
-            <div class="cv-field"><label for="cv-footprint">底面积</label><div class="cv-select"><select id="cv-footprint"><option value="a" selected>属性数</option><option value="m">方法数</option></select></div></div>
+            <div class="cv-field"><label for="cv-height">楼高</label><div class="cv-select"><select id="cv-height" data-param="heightMetric"><option value="m" selected>方法数</option><option value="a">属性数</option><option value="loc">代码行数</option><option value="touches">累计变更</option></select></div></div>
+            <div class="cv-field"><label for="cv-footprint">底面积</label><div class="cv-select"><select id="cv-footprint" data-param="footprintMetric"><option value="a" selected>属性数</option><option value="m">方法数</option></select></div></div>
           </div>
-          <div class="cv-field"><label for="cv-hscale">高度倍率<output id="cv-out-hscale">1.0×</output></label><input type="range" id="cv-hscale" min="0.2" max="2.2" step="0.05" value="1"></div>
-          <div class="cv-field"><label for="cv-spacing">街区间距<output id="cv-out-spacing">1.0×</output></label><input type="range" id="cv-spacing" min="0.6" max="2" step="0.05" value="1"></div>
+          ${slider('hscale', 'heightScale', '高度倍率', 0.2, 2.2, 0.05)}
+          ${slider('spacing', 'spacing', '街区间距', 0.6, 2, 0.05)}
         </section>
         <section>
           <h2><i class="cv-tick t-scene"></i>场景氛围<em>atmosphere</em></h2>
-          <div class="cv-field"><label for="cv-bloom">霓虹辉光<output id="cv-out-bloom">0.55</output></label><input type="range" id="cv-bloom" min="0" max="1.5" step="0.05" value="0.55"></div>
-          <div class="cv-field"><label for="cv-fog">夜雾浓度<output id="cv-out-fog">1.0×</output></label><input type="range" id="cv-fog" min="0" max="2.2" step="0.05" value="1"></div>
-          <div class="cv-field"><label for="cv-edges">关系连线</label><div class="cv-select"><select id="cv-edges"><option value="none">关闭</option><option value="struct" selected>继承 + 实现</option><option value="all">全部（含引用）</option></select></div></div>
+          ${slider('bloom', 'bloom', '霓虹辉光', 0, 1.5, 0.05)}
+          ${slider('fog', 'fog', '夜雾浓度', 0, 2.2, 0.05)}
+          <div class="cv-field"><label for="cv-edges">关系连线</label><div class="cv-select"><select id="cv-edges" data-param="edgeMode"><option value="none">关闭</option><option value="struct" selected>继承 + 实现</option><option value="all">全部（含引用）</option></select></div></div>
           <div class="cv-toggles">
-            <label><input type="checkbox" id="cv-labels" checked><span></span>街区标签</label>
-            <label><input type="checkbox" id="cv-orbit" checked><span></span>自动环游</label>
-            <label><input type="checkbox" id="cv-particles" checked><span></span>悬浮粒子</label>
+            <label><input type="checkbox" id="cv-labels" data-param="labels"><span></span>街区标签</label>
+            <label><input type="checkbox" id="cv-orbit" data-param="orbit"><span></span>自动环游</label>
+            <label><input type="checkbox" id="cv-particles" data-param="particles"><span></span>悬浮粒子</label>
           </div>
         </section>
         <section>
@@ -161,15 +171,18 @@ export class CityView {
     if (!on) this.setPlaying(false);
   }
 
+  private clearReference() {
+    this.scene.setParams({ refIdx: null });
+    this.$<HTMLButtonElement>('cv-unpin').disabled = true;
+    this.$('cv-ref-info').textContent = '未设置 · 切到「对比基准 Δ」前请先钉住';
+  }
+
   setData(data: CityData): void {
     this.data = data;
     this.idx = 0;
-    this.refIdx = null;
     this.selected = null;
     this.closeDrawer();
-    this.$<HTMLButtonElement>('cv-unpin').disabled = true;
-    this.$('cv-ref-info').textContent = '未设置 · 切到「对比基准 Δ」前请先钉住';
-    this.scene.setParams({ refIdx: null });
+    this.clearReference();
     this.scene.setData(data);
     this.$('cv-meta').textContent = `${data.meta.repo} · ${data.meta.totalCommits} 提交 · ${data.meta.classCount} 类型 · ${data.meta.commitCount} 帧${data.meta.sampled ? '采样' : '全量'}`;
     this.$('cv-date-start').textContent = fmtDate(data.commits[0].date);
@@ -277,7 +290,7 @@ export class CityView {
   }
 
   private renderLegend(): void {
-    const mode = this.scene.params.colorMode;
+    const { colorMode: mode, refIdx } = this.scene.params;
     const ghost = `<span class="cv-li"><i class="cv-sw wire"></i>尚未诞生</span><span class="cv-li"><i class="cv-sw ruin"></i>已拆除</span>`;
     let html = '';
     if (mode === 'recency') html = `<div class="cv-legend-title">修改新近度 · 窗口 ${this.scene.params.window} 帧</div><div class="cv-legend-row"><span class="cv-grad-wrap"><i class="cv-grad" style="background:linear-gradient(90deg,#ff7a29,#2dd4bf,#46688c)"></i><span class="cv-ends"><span>刚修改</span><span>沉寂</span></span></span>${ghost}</div>`;
@@ -285,7 +298,7 @@ export class CityView {
     else if (mode === 'kind') html = `<div class="cv-legend-title">类型语义</div><div class="cv-legend-row">` + Object.entries(KIND_NAMES).map(([k, v]) => `<span class="cv-li"><i class="cv-sw" style="background:${KIND_COLORS[k]};color:${KIND_COLORS[k]}"></i>${v}</span>`).join('') + ghost + '</div>';
     else if (mode === 'district') html = `<div class="cv-legend-title">街区归属（包/模块）</div><div class="cv-legend-row">` + [...this.scene.districts.values()].map(d => `<span class="cv-li"><i class="cv-sw" style="background:#${d.color.getHexString()};color:#${d.color.getHexString()}"></i>${escapeHTML(d.short)}</span>`).join('') + ghost + '</div>';
     else {
-      const refText = this.refIdx == null ? '未钉住基准 · 全部显示为中性色' : `基准帧 ${this.refIdx + 1}（${fmtDate(this.data!.commits[this.refIdx].date)}）→ 当前帧 ${this.idx + 1}`;
+      const refText = refIdx == null ? '未钉住基准 · 全部显示为中性色' : `基准帧 ${refIdx + 1}（${fmtDate(this.data!.commits[refIdx].date)}）→ 当前帧 ${this.idx + 1}`;
       html = `<div class="cv-legend-title">对比基准 Δ · ${refText}</div><div class="cv-legend-row"><span class="cv-li"><i class="cv-sw" style="background:#a3e635;color:#a3e635"></i>当前有·基准无</span><span class="cv-li"><i class="cv-sw" style="background:#fbbf24;color:#fbbf24"></i>有修改</span><span class="cv-li"><i class="cv-sw" style="background:#5b7089;color:#5b7089"></i>未变化</span>${ghost}</div>`;
     }
     this.$('cv-legend').innerHTML = html;
@@ -445,35 +458,27 @@ export class CityView {
     track.addEventListener('pointerup', endDrag);
     track.addEventListener('pointercancel', endDrag);
 
-    const bindParam = <K extends keyof CityParams>(id: string, key: K, out?: { id: string; fn: (v: CityParams[K]) => string }, extra?: () => void) => {
-      const el = this.$<HTMLInputElement | HTMLSelectElement>(id);
-      el.addEventListener('input', () => {
-        const raw = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el instanceof HTMLInputElement && el.type === 'range' ? +el.value : el.value;
-        this.scene.setParams({ [key]: raw } as Partial<CityParams>);
-        if (out) this.$(out.id).textContent = out.fn(raw as CityParams[K]);
-        extra?.();
+    for (const el of this.root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-param]')) {
+      const key = el.dataset.param as keyof CityParams;
+      const initial = this.scene.params[key];
+      if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(initial);
+      else el.value = String(initial);
+      const output = el.parentElement!.querySelector('output');
+      if (output) output.textContent = formatParam(key, Number(initial));
+      el.oninput = () => {
+        const value = el instanceof HTMLSelectElement ? el.value : el.type === 'checkbox' ? el.checked : el.valueAsNumber;
+        this.scene.setParams({ [key]: value });
+        if (output) output.textContent = formatParam(key, Number(value));
+        if (key === 'colorMode') this.$('cv-field-window').style.opacity = value === 'recency' ? '1' : '0.45';
         this.renderLegend();
         if (this.selected) this.updateDrawer();
-      });
-    };
-    bindParam('cv-color-mode', 'colorMode', undefined, () => { this.$('cv-field-window').style.opacity = this.scene.params.colorMode === 'recency' ? '1' : '0.45'; });
-    bindParam('cv-window', 'window', { id: 'cv-out-window', fn: v => `${v} 帧` });
-    bindParam('cv-ghost', 'ghostOpacity', { id: 'cv-out-ghost', fn: v => Number(v).toFixed(2) });
-    bindParam('cv-height', 'heightMetric');
-    bindParam('cv-footprint', 'footprintMetric');
-    bindParam('cv-hscale', 'heightScale', { id: 'cv-out-hscale', fn: v => `${Number(v).toFixed(1)}×` });
-    bindParam('cv-spacing', 'spacing', { id: 'cv-out-spacing', fn: v => `${Number(v).toFixed(1)}×` });
-    bindParam('cv-bloom', 'bloom', { id: 'cv-out-bloom', fn: v => Number(v).toFixed(2) });
-    bindParam('cv-fog', 'fog', { id: 'cv-out-fog', fn: v => `${Number(v).toFixed(1)}×` });
-    bindParam('cv-edges', 'edgeMode');
-    bindParam('cv-labels', 'labels');
-    bindParam('cv-orbit', 'orbit');
-    bindParam('cv-particles', 'particles');
+      };
+    }
     this.$<HTMLSelectElement>('cv-sample').onchange = e => this.cb.onSample?.(+(e.target as HTMLSelectElement).value);
 
     this.$('cv-pin').onclick = () => {
-      this.refIdx = this.idx;
-      this.scene.setParams({ refIdx: this.idx, colorMode: 'delta' });
+      const refIdx = this.idx;
+      this.scene.setParams({ refIdx, colorMode: 'delta' });
       this.$<HTMLSelectElement>('cv-color-mode').value = 'delta';
       this.$('cv-field-window').style.opacity = '0.45';
       this.$<HTMLButtonElement>('cv-unpin').disabled = false;
@@ -481,13 +486,10 @@ export class CityView {
       this.renderLegend();
       this.applyFrame(0);
       this.setPlaying(true);
-      this.toast(`已钉住基准帧 ${this.refIdx + 1}，从第 1 帧回放对比 Δ`);
+      this.toast(`已钉住基准帧 ${refIdx + 1}，从第 1 帧回放对比 Δ`);
     };
     this.$('cv-unpin').onclick = () => {
-      this.refIdx = null;
-      this.scene.setParams({ refIdx: null });
-      this.$<HTMLButtonElement>('cv-unpin').disabled = true;
-      this.$('cv-ref-info').textContent = '未设置 · 切到「对比基准 Δ」前请先钉住';
+      this.clearReference();
       this.renderLegend();
     };
     this.$('cv-jump-end').onclick = () => { this.setPlaying(false); this.applyFrame(this.data!.timeline.length - 1); };

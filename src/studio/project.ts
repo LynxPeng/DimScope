@@ -1,4 +1,4 @@
-import type { Graph, Repo, LanguageChoice } from '../types.ts';
+import { getGraph, openRepository, type Project } from '../shared/api';
 import type { Point } from '../layout.ts';
 import { edgeKey } from '../elk-layout.ts';
 import { getLayout } from '../layout-client';
@@ -6,29 +6,11 @@ import { blank, connect, makeShape } from './diagram.ts';
 import type { Importer, Vec } from './diagram.ts';
 import { palette } from './catalog.ts';
 
-export type Project = { path: string; scope: string; language: LanguageChoice };
-async function api<T>(url: string, signal: AbortSignal, body?: Project): Promise<T> {
-  const response = await fetch(url, {
-    signal,
-    method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json();
-  if (!response.ok) throw Error(result.error || '读取项目失败');
-  return result;
-}
-export const samplePath = async (signal: AbortSignal) =>
-  (await api<{ samplePath: string }>('/api/config', signal)).samplePath;
-
 export const projectImporter: Importer<Project> = {
   name: 'Git 项目',
   async load(options, signal) {
-    const repo = await api<Repo>('/api/open', signal, options);
-    const graph = await api<Graph>(
-      '/api/graph?repo=' + encodeURIComponent(repo.id) + '&sha=' + repo.head,
-      signal,
-    );
+    const repo = await openRepository(options, signal);
+    const graph = await getGraph(repo, signal);
     if (!graph.nodes.length) throw Error('没有可导入的类，请检查源码目录和语言。');
     const { layout } = await getLayout(JSON.stringify([repo.path, repo.scope, repo.language]), graph, 'elk');
     signal.throwIfAborted();

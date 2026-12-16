@@ -10,7 +10,6 @@ declare module 'troika-three-text' {
     anchorY: 'top-baseline';
     whiteSpace: 'nowrap';
     gpuAccelerateSDF: boolean;
-    styleRanges: Record<number, { font: string }>;
     sync(callback: (error?: Error) => void): void;
     dispose(): void;
   }

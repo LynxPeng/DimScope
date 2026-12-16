@@ -8,7 +8,7 @@ await mkdir('artifacts',{recursive:true});
 try {
   const page=await browser.newPage({viewport:{width:1600,height:1000}});
   page.on('pageerror',e=>report.errors.push(e.message));
-  await page.goto('http://127.0.0.1:8765');
+  await page.goto(new URL('/?workspace=project', process.env.DIMSCOPE_TEST_URL || 'http://127.0.0.1:8765').href);
   await page.locator('#status').filter({hasText:'已就绪'}).waitFor();
   await page.locator('#repo-path').fill(resolve('samples/requests'));
   await page.locator('#scope').fill('src/requests');

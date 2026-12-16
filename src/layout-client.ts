@@ -1,3 +1,4 @@
+import { objectStore } from './shared/indexed-db';
 import ELK from 'elkjs/lib/elk-api';
 import workerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import {layoutWithElk,LAYOUT_SIGNATURE} from './elk-layout';
@@ -7,30 +8,25 @@ import type {LayoutStore} from './layout-cache';
 import type {Graph} from './types';
 
 // Geometry only. Bounded to the 24 most recently written structural layouts.
-function database():Promise<IDBDatabase>{
-  return new Promise((resolve,reject)=>{
-    const request=indexedDB.open('uml-plane-layouts',1);
-    request.onupgradeneeded=()=>request.result.createObjectStore('layouts',{keyPath:'key'});
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-    request.onblocked=()=>reject(new Error('布局缓存暂时被占用'));
-  });
-}
-const store:LayoutStore={
-  async get(key){const db=await database();try{return await new Promise((resolve,reject)=>{
-    const tx=db.transaction('layouts','readonly'),request=tx.objectStore('layouts').get(key);
-    tx.oncomplete=()=>resolve(request.result?.value);tx.onabort=()=>reject(tx.error);
-  });}finally{db.close();}},
-  async set(key,value){const db=await database();try{await new Promise<void>((resolve,reject)=>{
-    const tx=db.transaction('layouts','readwrite'),table=tx.objectStore('layouts');
-    table.put({key,value,written:Date.now()});
-    const request=table.getAll();request.onsuccess=()=>{
-      const rows=request.result.sort((a,b)=>b.written-a.written);
-      for(const row of rows.slice(24))table.delete(row.key);
-    };
-    tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);
-  });}finally{db.close();}},
+const transaction = objectStore('uml-plane-layouts', 'layouts', 'key');
+const store: LayoutStore = {
+  async get(key) {
+    const row = await transaction('readonly', table => table.get(key));
+    return row?.value;
+  },
+  async set(key, value) {
+    await transaction('readwrite', table => {
+      const put = table.put({key, value, written: Date.now()});
+      const rows = table.getAll();
+      rows.onsuccess = () => {
+        const sorted = rows.result.sort((a,b) => b.written - a.written);
+        for (const row of sorted.slice(24)) table.delete(row.key);
+      };
+      return put;
+    });
+  },
 };
+
 async function compute(graph:Pick<Graph,'nodes'|'edges'>,planarForce=true){
   let worker:Worker|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   let rejectWorker:(error:Error)=>void=()=>{};

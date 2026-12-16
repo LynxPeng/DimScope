@@ -1,3 +1,4 @@
+import { dispose } from './shared/dispose';
 import { VectorPanel, VectorMesh, installPanelText } from './vector-text';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -24,7 +25,7 @@ export class ClassScene {
   readonly scene = new THREE.Scene();
   readonly controls: OrbitControls;
   private content = new THREE.Group();
-  private sprites = new Map<string, VectorMesh>();
+  private cards = new Map<string, VectorMesh>();
   private edgeObjects:VisualEdge[]=[];
   private movingPackage?:ModuleGroup;
   private members=new Set<string>();
@@ -42,7 +43,6 @@ export class ClassScene {
   private onlyNeighbors = false;
   private showInheritance = true;
   private showReferences = true;
-  private changes = new Map<string, string>();
   private horizontal = true;
   private spatial = false;
   private activeRange: LayerSelection = null;
@@ -116,8 +116,7 @@ export class ClassScene {
       if(down?.pointer!==e.pointerId||Math.hypot(e.clientX-down.x,e.clientY-down.y)>5){this.primaryClicks=0;return;}
       this.primaryClicks=Math.min(2,this.primaryClicks+1);
       const ray=this.rayAt(this.canvasPointer(e));
-      const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
-      const box=this.hitPackage(ray,hit?.distance);
+      const { hit, box } = this.pickCardOrPackage(ray);
       if(box)this.onPackage(box.block.ids[0]);else if(hit)this.onSelect(hit.object.userData.id);
     });
     this.renderer.domElement.addEventListener('dblclick', e => {
@@ -129,8 +128,7 @@ export class ClassScene {
       this.onLayerDoubleClick(layer);
     });
     this.drag=new CardDrag(this.renderer.domElement,this.camera,e=>this.rayAt(this.canvasPointer(e)),ray=>{
-      const hit=ray.intersectObjects([...this.sprites.values()].filter(s=>s.userData.filteredVisible),false)[0];
-      const box=this.hitPackage(ray,hit?.distance);
+      const { hit, box } = this.pickCardOrPackage(ray);
       if(box){
         const {block,center}=box;
         this.movingPackage=block;this.members=new Set(block.ids);
@@ -147,8 +145,8 @@ export class ClassScene {
       this.host.dataset.dragging=String(locked);
     },(id,p)=>{
       if(this.movingPackage){this.previewPackage(this.movingPackage,p);return;}
-      const point={...this.layout!.positions.get(id)!,...p},sprite=this.sprites.get(id)!;
-      sprite.position.set(p.x,sprite.position.y,p.z);
+      const point={...this.layout!.positions.get(id)!,...p},card=this.cards.get(id)!;
+      card.position.set(p.x,card.position.y,p.z);
       const at=(key:string)=>key===id?point:this.layout!.positions.get(key)!;
       for(const edge of this.incident)this.edgeGeometry(edge,manualRoute(at(edge.source),at(edge.target)));
     },(id,p,cancelled)=>{
@@ -167,6 +165,12 @@ export class ClassScene {
     this.animate();
   }
 
+  private pickCardOrPackage(ray: THREE.Raycaster) {
+    const cards = [...this.cards.values()].filter(card => card.userData.filteredVisible);
+    const hit = ray.intersectObjects(cards, false)[0];
+    return { hit, box: this.hitPackage(ray, hit?.distance) };
+  }
+
   private hitPackage(ray:THREE.Raycaster,cardDistance=Infinity){
     let nearest=cardDistance,best:{block:ModuleGroup;center:THREE.Vector3}|undefined;
     const point=new THREE.Vector3();
@@ -183,13 +187,13 @@ export class ClassScene {
   }
   private previewPackage(block:ModuleGroup,p:Placement){
     const dx=p.x-block.x,dz=p.z-block.z;
-    const layer=this.sprites.get(block.ids[0])!.userData.layer;
+    const layer=this.cards.get(block.ids[0])!.userData.layer;
     for(const obj of this.boardObjects.get(layer)!.children)if(obj.userData.packageId===block.ids[0]){
       obj.position.x=obj.userData.homeX+dx;obj.position.z=obj.userData.homeZ+dz;
     }
     for(const id of block.ids){
-      const home=this.positions.get(id)!,sprite=this.sprites.get(id)!;
-      sprite.position.set(home.x+dx,home.y,home.z+dz);
+      const home=this.positions.get(id)!,card=this.cards.get(id)!;
+      card.position.set(home.x+dx,home.y,home.z+dz);
     }
     const at=(id:string)=>{const home=this.layout!.positions.get(id)!;
       return this.members.has(id)?{...home,x:home.x+dx,z:home.z+dz}:home;};
@@ -223,28 +227,13 @@ export class ClassScene {
   private clear() {
     this.opacityTransitions.clear();
     this.hoveredLayer=null;this.host.dataset.hoverLayer='none';this.hoverLabel.hidden=true;this.hoverDirty=true;
-    this.disposeObjects(this.content);
-    this.content.clear(); this.sprites.clear(); this.edgeObjects = []; this.boardObjects.clear();
+    dispose(this.content);
+    this.cards.clear(); this.edgeObjects = []; this.boardObjects.clear();
   }
 
-  private disposeObjects(root:THREE.Object3D){
-    const materials = new Set<THREE.Material>();
-    const geometries = new Set<THREE.BufferGeometry>();
-    root.traverse(object => {
-      if(object instanceof VectorMesh)object.disposeText();
-      if (object instanceof THREE.Sprite) materials.add(object.material);
-      else if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
-        geometries.add(object.geometry);
-        (Array.isArray(object.material) ? object.material : [object.material]).forEach(m => materials.add(m));
-      }
-    });
-    materials.forEach(m => {const map = (m as THREE.SpriteMaterial).map; map?.dispose(); m.dispose();});
-    geometries.forEach(g => g.dispose());
-  }
-
-  setGraph(graph: Graph, changes: Map<string, string>, reset: boolean, layout: PlaneLayout,fitView=true) {
+  setGraph(graph: Graph, reset: boolean, layout: PlaneLayout,fitView=true) {
     this.drag.cancel();this.clear();
-    this.graph = graph; this.changes = changes;
+    this.graph = graph;
     if (reset) {this.selected = ''; this.activeRange = null;}
     this.layout = layout;
     this.boards = layout.boards;
@@ -255,11 +244,11 @@ export class ClassScene {
     this.updateRangeAttribute();
     const modules = [...new Set(graph.nodes.map(n => n.module))].sort();
     for (const node of graph.nodes) {
-      const sprite = this.card(node, COLORS[modules.indexOf(node.module) % COLORS.length]);
-      sprite.position.copy(this.positions.get(node.id)!);
-      sprite.scale.set(CARD_WIDTH, CARD_DEPTH, 1);
-      sprite.userData = {id: node.id,layer:node.layer};
-      this.content.add(sprite); this.sprites.set(node.id, sprite);
+      const card = this.card(node, COLORS[modules.indexOf(node.module) % COLORS.length]);
+      card.position.copy(this.positions.get(node.id)!);
+      card.scale.set(CARD_WIDTH, CARD_DEPTH, 1);
+      card.userData = {id: node.id,layer:node.layer};
+      this.content.add(card); this.cards.set(node.id, card);
     }
     for (const board of this.boards) {
       const group = this.drawBoard(board); this.content.add(group); this.boardObjects.set(board.layer, group);
@@ -301,12 +290,12 @@ export class ClassScene {
     if(!node)return;
     const point=layout.positions.get(id)!,position=this.positions.get(id)!;
     position.set(point.x,point.y+(this.horizontal?0:CARD_DEPTH/2),point.z);
-    this.sprites.get(id)!.position.copy(position);
+    this.cards.get(id)!.position.copy(position);
     for(const edge of this.edgeObjects)if(edge.source===id||edge.target===id)
       this.edgeGeometry(edge,layout.routes.get(edgeKey(edge))!);
     const board=layout.boards.find(b=>b.layer===node.layer)!;
     if(board!==this.boards.find(b=>b.layer===node.layer)){
-      const old=this.boardObjects.get(board.layer)!;this.content.remove(old);this.disposeObjects(old);
+      const old=this.boardObjects.get(board.layer)!;this.content.remove(old);dispose(old);
       const group=this.drawBoard(board);this.content.add(group);this.boardObjects.set(board.layer,group);
     }
     this.layout=layout;this.boards=layout.boards;
@@ -314,11 +303,11 @@ export class ClassScene {
   }
   updateCard(graph:Graph,node:ClassNode){
     this.graph=graph;
-    const old=this.sprites.get(node.id)!;
+    const old=this.cards.get(node.id)!;
     const modules=[...new Set(graph.nodes.map(n=>n.module))].sort();
     const next=this.card(node,COLORS[modules.indexOf(node.module)%COLORS.length]);
     next.position.copy(old.position);next.scale.copy(old.scale);next.userData={...old.userData};
-    this.content.remove(old);this.disposeObjects(old);this.content.add(next);this.sprites.set(node.id,next);this.applyFilter();
+    this.content.remove(old);dispose(old);this.content.add(next);this.cards.set(node.id,next);this.applyFilter();
   }
 
   private drawBoard(board: Board) {
@@ -366,7 +355,7 @@ export class ClassScene {
     }
     const label=this.label(this.graph?.pendingLayer === layer ? '?' : `L${layer}`, '#3e6988');label.position.set(x-width/2-.8,y+.1,z+depth/2);label.scale.set(1.4,.7,1);group.add(label);
     group.traverse(object=>{
-      if(object instanceof THREE.Mesh||object instanceof THREE.Line||object instanceof THREE.Sprite){
+      if(object instanceof THREE.Mesh||object instanceof THREE.Line){
         const material=object.material as THREE.Material;
         object.userData.baseOpacity=material.opacity;object.userData.baseDepthWrite=material.depthWrite;
         material.transparent=true;
@@ -416,7 +405,7 @@ export class ClassScene {
     // Use logical visibility: fading-out layers immediately stop intercepting input.
     // Hover opacity does not affect picking, keeping the hit target stable.
     const ray=this.rayAt(pointer);
-    const targets:THREE.Object3D[]=[...this.sprites.values()].filter(s=>s.userData.filteredVisible);
+    const targets:THREE.Object3D[]=[...this.cards.values()].filter(s=>s.userData.filteredVisible);
     for(const [layer,group] of this.boardObjects)if(this.includesLayer(layer)){
       targets.push(...group.children.filter(object=>object.userData.layer===layer));
     }
@@ -443,9 +432,8 @@ export class ClassScene {
 
   private card(node: ClassNode, color: string) {
     const panel = new VectorPanel(900, 526);
-    const changed = this.changes.get(node.id);
-    const inset = changed ? 7 : 3;
-    panel.rect(1, 1, 898, 524, changed ? '#bc7d2f' : '#bdccdb', 0, 16);
+    const inset = 3;
+    panel.rect(1, 1, 898, 524, '#bdccdb', 0, 16);
     panel.rect(inset, inset, 900-2*inset, 526-2*inset, '#ffffff', .001, 14);
     panel.rect(5, 17, 9, 490, color, .002);
     const stereotype = node.declaration && node.declaration !== 'class' ? `«${node.declaration}» ` : '';
@@ -473,7 +461,7 @@ export class ClassScene {
   setOrientation(horizontal: boolean) {
     if (horizontal === this.horizontal) return;
     this.horizontal = horizontal;
-    if (this.graph && this.layout) {this.setGraph(this.graph, this.changes, false, this.layout); this.fit();}
+    if (this.graph && this.layout) {this.setGraph(this.graph, false, this.layout); this.fit();}
     this.host.dataset.orientation = horizontal ? 'horizontal' : 'upright';
   }
 
@@ -488,14 +476,14 @@ export class ClassScene {
     const related = new Set([this.selected]);
     for (const edge of this.graph.edges) if (edge.source === this.selected || edge.target === this.selected) {related.add(edge.source); related.add(edge.target);}
     for (const node of this.graph.nodes) {
-      const sprite = this.sprites.get(node.id)!;
+      const card = this.cards.get(node.id)!;
       const visible = this.includesLayer(node.layer) && (!this.onlyNeighbors || !this.selected || related.has(node.id));
-      sprite.userData.filteredVisible=visible;
+      card.userData.filteredVisible=visible;
       const matched = !this.query || node.id.toLowerCase().includes(this.query)||node.name.toLowerCase().includes(this.query)||node.module.toLowerCase().includes(this.query);
       const dimmed=this.hoveredLayer!==null&&node.layer!==this.hoveredLayer;
       const opacity=(matched && (!this.selected || related.has(node.id)) ? 1 : .25)*(dimmed ? .1 : 1);
-      this.opacityTransitions.set(sprite,visible?opacity:0,visible&&!dimmed,now);
-      sprite.material.color.set(node.id === this.selected ? '#d8f4ff' : '#ffffff');
+      this.opacityTransitions.set(card,visible?opacity:0,visible&&!dimmed,now);
+      card.material.color.set(node.id === this.selected ? '#d8f4ff' : '#ffffff');
     }
     const singlePlane=this.isSinglePlane();
     for (const [layer, group] of this.boardObjects) {
@@ -503,7 +491,7 @@ export class ClassScene {
       const dimmed=this.hoveredLayer!==null&&layer!==this.hoveredLayer;
       group.traverse(object => {
         if(object.parent instanceof VectorMesh)return;
-        if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Sprite) {
+        if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
           const paper=object.userData.paper;
           const opacity=(paper ? (singlePlane ? 1 : this.hoveredLayer===layer ? .55 : .28) : object.userData.baseOpacity)*(dimmed ? .1 : 1);
           this.opacityTransitions.set(object as THREE.Object3D & {material:THREE.Material},visible?opacity:0,visible&&!dimmed&&(paper?singlePlane:object.userData.baseDepthWrite),now);
@@ -511,10 +499,10 @@ export class ClassScene {
       });
     }
     for (const edge of this.edgeObjects) {
-      const visible = (edge.kind === 'references' ? this.showReferences : this.showInheritance) && !!this.sprites.get(edge.source)?.userData.filteredVisible && !!this.sprites.get(edge.target)?.userData.filteredVisible;
+      const visible = (edge.kind === 'references' ? this.showReferences : this.showInheritance) && !!this.cards.get(edge.source)?.userData.filteredVisible && !!this.cards.get(edge.target)?.userData.filteredVisible;
       edge.object.userData.filteredVisible=visible;
       const relevant = !this.selected || edge.source === this.selected || edge.target === this.selected;
-      const from=this.sprites.get(edge.source)!.userData.layer,to=this.sprites.get(edge.target)!.userData.layer;
+      const from=this.cards.get(edge.source)!.userData.layer,to=this.cards.get(edge.target)!.userData.layer;
       const hoverFactor=edgeHoverFactor(this.hoveredLayer,from,to);
       edge.object.traverse(object => {if (object instanceof THREE.Line){
         const opacity=(relevant ? (this.selected ? .95 : .75) : .08)*hoverFactor;
@@ -523,7 +511,7 @@ export class ClassScene {
     }
     this.host.dataset.planarEdges=String(this.edgeObjects.filter(e=>e.object.userData.filteredVisible && this.positions.get(e.source)!.y===this.positions.get(e.target)!.y).length);
     this.host.dataset.visibleLayers=this.boards.filter(b=>this.includesLayer(b.layer)).map(b=>b.layer).join(',');
-    this.host.dataset.visibleNodes=String([...this.sprites.values()].filter(s=>s.userData.filteredVisible).length);
+    this.host.dataset.visibleNodes=String([...this.cards.values()].filter(s=>s.userData.filteredVisible).length);
     this.host.dataset.visibleEdges=String(this.edgeObjects.filter(e=>e.object.userData.filteredVisible).length);
     this.hoverDirty=true;
   }

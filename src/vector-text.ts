@@ -1,161 +1,41 @@
-import { Text, BatchedText, configureTextBuilder } from 'troika-three-text';
+import { Text, BatchedText } from 'troika-three-text';
 import * as T from 'three';
-import { type Font } from 'three/examples/jsm/libs/opentype.module.js';
-import normal from './fonts/DimScopeSansSC-Regular.woff?url';
-import bold from './fonts/DimScopeSansSC-Bold.woff?url';
-import mono from '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff?url';
-import math from '@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff?url';
-
-type Face = 'normal' | 'bold' | 'mono';
-let fonts: Record<Face | 'math', Font>;
-
-export async function loadFonts() {
-  const { default: opentype } = await import('three/examples/jsm/libs/opentype.module.js');
-  const [regular, title, code, symbols] = await Promise.all(
-    [normal, bold, mono, math].map(async (url) => {
-      const res = await fetch(url);
-      if (!res.ok) throw Error('缺少内置字体');
-      return opentype.parse(await res.arrayBuffer());
-    }),
-  );
-  configureTextBuilder({ defaultFontURL: normal, unicodeFontsURL: new URL('/fonts/', location.href).href });
-  fonts = { normal: regular, bold: title, mono: code, math: symbols };
-}
-
-type Glyph = { advance: number; positions: Float32Array; indices: Uint16Array };
-const cache = new Map<string, Glyph>();
-function glyph(char: string, face: Face): Glyph {
-  const key = face + char;
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const found = faceFor(char, face);
-  const font = fonts[found ?? 'math'];
-  const g = font.charToGlyph(found ? char : '□');
-  const path = new T.ShapePath();
-  // Use the original Y-up TrueType contours. The winding of counters (O, 田)
-  // is opposite to that of the surrounding strokes.
-  for (const cmd of g.path.commands) {
-    switch (cmd.type) {
-      case 'M':
-        path.moveTo(cmd.x, cmd.y);
-        break;
-      case 'L':
-        path.lineTo(cmd.x, cmd.y);
-        break;
-      case 'Q':
-        path.quadraticCurveTo(cmd.x1, cmd.y1, cmd.x, cmd.y);
-        break;
-      case 'Z':
-        path.currentPath?.closePath();
-        break;
-    }
-  }
-  const geometry = new T.ShapeGeometry(path.toShapes(false), 8);
-  const pos = geometry.getAttribute('position');
-  const positions = new Float32Array(pos.count * 2);
-  for (let i = 0; i < pos.count; i++) {
-    positions[2 * i] = pos.getX(i) / font.unitsPerEm;
-    positions[2 * i + 1] = pos.getY(i) / font.unitsPerEm;
-  }
-  const outline = {
-    advance: g.advanceWidth / font.unitsPerEm,
-    positions,
-    indices: new Uint16Array(geometry.index!.array),
-  };
-  geometry.dispose();
-  if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
-  cache.set(key, outline);
-  return outline;
-}
+import { type Face, type TextRun, fitLine, glyph, urls } from './fonts/layout';
 
 // All labels and cards use a unit rectangle as their hit area. Avoid testing
 // thousands of glyph triangles on each mouse move or dropping hits in spaces.
 const hitPlane = new T.Mesh(new T.PlaneGeometry(), new T.MeshBasicMaterial({ side: T.DoubleSide }));
-type Line = {
-  text: string;
-  x: number;
-  baseline: number;
-  size: number;
-  fill: string;
-  face: Face;
-  align: 'left' | 'center' | 'right';
-};
-const urls = { normal, bold, mono, math };
-function faceFor(ch: string, preferred: Face) {
-  if (fonts[preferred].charToGlyphIndex(ch)) return preferred;
-  if (fonts.normal.charToGlyphIndex(ch)) return 'normal';
-  if (fonts.math.charToGlyphIndex(ch)) return 'math';
-}
+type PanelRun = Omit<TextRun, 'offset'> & { x: number; baseline: number; size: number; fill: string };
 
-// Use advances, not glyph meshes, to lay out a line. Both renderers get the
-// same string and the same font size, even when the frame is too narrow.
-function advance(ch: string, face: Face) {
-  const found = faceFor(ch, face);
-  const font = fonts[found ?? 'math'];
-  return font.charToGlyph(found ? ch : '□').advanceWidth / font.unitsPerEm;
-}
-
-export function fitLine(text: string, face: Face, size: number, maxWidth: number) {
-  const letters: string[] = [];
-  let width = 0;
-  for (const raw of text) {
-    const ch = /\s/.test(raw) ? ' ' : raw;
-    const step = advance(ch, face) * size;
-    if (width + step > maxWidth || letters.length === 256) {
-      const dots = advance('…', face) * size;
-      if (dots > maxWidth) return { value: '', width: 0 };
-      while (letters.length && width + dots > maxWidth) width -= advance(letters.pop()!, face) * size;
-      letters.push('…');
-      width += dots;
-      break;
-    }
-    letters.push(ch);
-    width += step;
-  }
-  return { value: letters.join(''), width };
-}
-
-// Keep fallback runs local, including in a packaged app without a network.
-function sdfLine(line: Line, width: number, height: number) {
+function sdfRun(run: PanelRun, width: number, height: number) {
   const label = new Text();
-  let previous: string | undefined;
-  const styles: Record<number, { font: string }> = {};
-  let value = '';
-  for (const ch of line.text) {
-    const face = faceFor(ch, line.face);
-    const url = urls[face ?? 'math'];
-    if (url !== previous) styles[value.length] = { font: url };
-    previous = url;
-    value += face ? ch : '□';
-  }
-  label.font = urls[line.face];
-  label.text = value;
-  label.styleRanges = styles;
+  label.font = urls[run.face];
+  label.text = run.text;
   label.whiteSpace = 'nowrap';
-  label.fontSize = line.size;
-  label.color = line.fill;
-  label.anchorX = line.align;
+  label.fontSize = run.size;
+  label.color = run.fill;
+  label.anchorX = 'left';
   label.anchorY = 'top-baseline';
-  label.position.set(line.x / width - 0.5, 0.5 - line.baseline / height, 0.003);
+  label.position.set(run.x / width - 0.5, 0.5 - run.baseline / height, 0.003);
   label.scale.set(1 / width, 1 / height, 1);
   label.gpuAccelerateSDF = true;
   return label;
 }
 
-// Troika batches all lines on one card into a single instanced draw.
+// Troika batches all runs on one card into a single instanced draw.
 class PanelText {
   readonly label: Text;
   readonly base: T.MeshBasicMaterial;
   readonly rows: Text[];
   state: 'pending' | 'ready' | 'failed' | 'disposed' = 'pending';
   constructor(
-    lines: Line[],
+    runs: PanelRun[],
     width: number,
     height: number,
     material: T.MeshBasicMaterial,
     redraw?: () => void,
   ) {
-    this.rows = lines.map((line) => sdfLine(line, width, height));
+    this.rows = runs.map((run) => sdfRun(run, width, height));
     const label = (this.label = this.rows.length === 1 ? this.rows[0] : new BatchedText());
     if (label instanceof BatchedText) for (const row of this.rows) label.addText(row);
     this.base = new T.MeshBasicMaterial({
@@ -165,14 +45,6 @@ class PanelText {
       depthWrite: false,
     });
     label.material = this.base;
-    // Font runs also enable per-glyph colors in Troika 0.54. BatchedText
-    // supplies one color per member instead, with no glyph color attribute.
-    const prepare = label.onBeforeRender.bind(label);
-    label.onBeforeRender = (...args) => {
-      prepare(...args);
-      const mat = args[4] as T.Material & { uniforms?: { uTroikaUseGlyphColors?: { value: boolean } } };
-      if (mat.uniforms?.uTroikaUseGlyphColors) mat.uniforms.uTroikaUseGlyphColors.value = false;
-    };
     label.raycast = () => {};
     label.sync((error) => {
       if (this.state === 'disposed') return;
@@ -223,7 +95,7 @@ export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
       this.quaternion.copy(cameraRotation).multiply(camera.quaternion);
       this.updateMatrixWorld();
     }
-    if (!this.panel.lines.length) return;
+    if (!this.panel.runs.length) return;
     const depth =
       camera instanceof T.PerspectiveCamera
         ? Math.max(
@@ -238,7 +110,7 @@ export class VectorMesh extends T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> {
     this.close = em > (this.close ? 80 : 104);
     exact ||= this.resizing;
     if (!exact && !this.close && !this.sdf) {
-      this.sdf = new PanelText(this.panel.lines, this.panel.width, this.panel.height, this.material, redraw);
+      this.sdf = new PanelText(this.panel.runs, this.panel.width, this.panel.height, this.material, redraw);
     }
     const outline =
       exact || this.close || this.sdf?.state === 'failed' || (this.sdf?.state === 'pending' && !!this.outline);
@@ -296,7 +168,7 @@ export function installPanelText(scene: T.Scene, redraw?: () => void) {
 }
 
 export class VectorPanel {
-  readonly lines: Line[] = [];
+  readonly runs: PanelRun[] = [];
   maxSize = 0;
   private positions: number[] = [];
   private colors: number[] = [];
@@ -348,18 +220,19 @@ export class VectorPanel {
     face: Face = 'normal',
     align: 'left' | 'center' | 'right' = 'left',
   ) {
-    const { value } = fitLine(text, face, size, maxWidth);
+    const { value, width, runs } = fitLine(text, face, size, maxWidth);
     if (!value.trim()) return;
-    this.lines.push({ text: value, x, baseline, size, fill, face, align });
+    const left = x - (align === 'center' ? width / 2 : align === 'right' ? width : 0);
+    for (const run of runs) {
+      this.runs.push({ text: run.text, face: run.face, x: left + run.offset, baseline, size, fill });
+    }
     this.maxSize = Math.max(this.maxSize, size);
   }
-  private drawOutline({ text, x, baseline, size, fill, face, align }: Line) {
-    const glyphs = Array.from(text, (ch) => glyph(ch, face));
-    const width = glyphs.reduce((sum, g) => sum + g.advance, 0);
-    if (!width) return;
-    let pen = x - (align === 'center' ? 0.5 : align === 'right' ? 1 : 0) * size * width;
+  private drawOutline({ text, x, baseline, size, fill, face }: PanelRun) {
+    let pen = x;
     const color = new T.Color(fill);
-    for (const g of glyphs) {
+    for (const char of text) {
+      const g = glyph(char, face);
       const start = this.positions.length / 3;
       for (let i = 0; i < g.positions.length; i += 2)
         this.point(pen + g.positions[i] * size, baseline - g.positions[i + 1] * size, color, 0.003);
@@ -370,7 +243,7 @@ export class VectorPanel {
   outlines() {
     const start = this.positions.length,
       index = this.indices.length;
-    for (const line of this.lines) this.drawOutline(line);
+    for (const run of this.runs) this.drawOutline(run);
     const geometry = this.geometry();
     this.positions.length = this.colors.length = start;
     this.indices.length = index;

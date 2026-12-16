@@ -1,7 +1,8 @@
+import { dispose } from '../shared/dispose';
 import * as T from 'three';
 import { installPanelText } from '../vector-text';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { angles, dispose, fit, populate, scene, linkObject, resizeObject } from './scene.ts';
+import { angles, fit, populate, scene, linkObject, resizeObject } from './scene.ts';
 import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
 import { catalog } from './catalog.ts';
 import { ResizeHandles } from './resize.ts';

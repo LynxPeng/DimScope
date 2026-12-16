@@ -1,4 +1,4 @@
-import { loadFonts } from './vector-text';
+import { loadFonts } from './fonts/layout';
 
 async function start() {
   try {

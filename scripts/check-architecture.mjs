@@ -8,7 +8,7 @@ let modelCalls=0;page.on('request',r=>{if(r.url().endsWith('/api/architecture/an
 const report={errors,modelCalls:0};
 const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 try{
-  await page.goto('http://127.0.0.1:8766');
+  await page.goto(new URL('/?workspace=project', process.env.DIMSCOPE_TEST_URL || 'http://127.0.0.1:8766').href);
   await page.locator('#preview-architecture').waitFor();
   await page.locator('#preview-architecture').click();
   await page.screenshot({path:'artifacts/requests-architecture-preview.png',fullPage:true});

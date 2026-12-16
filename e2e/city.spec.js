@@ -102,3 +102,28 @@ test('selecting a commit in city mode leaves UML planes visible and interactive'
   }
   throw new Error('No UML plane can be picked after leaving the city');
 });
+
+test('city controls reflect scene parameters and clear the comparison frame', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.locator('#city-toggle').click();
+  await expect(page.locator('#cv-loader')).toHaveCSS('pointer-events', 'none');
+  const panel = page.locator('#cv-panel-toggle');
+  if (await panel.isVisible()) await panel.click();
+  await expect(page.locator('#cv-out-window')).toHaveText('5 帧');
+  await expect(page.locator('#cv-out-ghost')).toHaveText('0.22');
+  await page.locator('#cv-window').fill('8');
+  await expect(page.locator('#cv-out-window')).toHaveText('8 帧');
+  await page.locator('#cv-spacing').fill('1.5');
+  await expect(page.locator('#cv-out-spacing')).toHaveText('1.5×');
+  await page.locator('#cv-footprint').selectOption('m');
+  await page.locator('#cv-height').selectOption('loc');
+  await page.locator('#cv-edges').selectOption('all');
+  await page.locator('#cv-pin').click();
+  await expect(page.locator('#cv-color-mode')).toHaveValue('delta');
+  await expect(page.locator('#cv-ref-info')).toContainText('基准');
+  await page.locator('#cv-unpin').click();
+  await expect(page.locator('#cv-unpin')).toBeDisabled();
+  await expect(page.locator('#cv-ref-info')).toContainText('未设置');
+  expect(errors).toEqual([]);
+});

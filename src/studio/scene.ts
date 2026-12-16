@@ -1,21 +1,8 @@
+import { dispose } from '../shared/dispose';
 import * as T from 'three';
 import { VectorMesh, installPanelText } from '../vector-text';
 import { catalog, caption, linkTypes } from './catalog.ts';
 import type { Diagram, Link, Shape, Vec } from './diagram.ts';
-
-export function dispose(root: T.Object3D) {
-  root.traverse((obj) => {
-    if (obj instanceof VectorMesh) obj.disposeText();
-    if (obj instanceof T.Mesh || obj instanceof T.Line || obj instanceof T.Sprite) {
-      if (!(obj instanceof T.Sprite)) obj.geometry.dispose();
-      for (const m of [obj.material].flat()) {
-        m.map?.dispose();
-        m.dispose();
-      }
-    }
-  });
-  root.clear();
-}
 
 export function shapeObject(n: Shape, labels: boolean) {
   const type = catalog.get(n.kind) ?? catalog.get('box')!;

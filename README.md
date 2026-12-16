@@ -223,9 +223,13 @@ flowchart LR
 | --- | --- |
 | `backend/analyzer.py`、`backend/java_analyzer.py`、`backend/repository.py` | Python / Java 静态提取、Git 对象读取、模块或包的依赖分层 |
 | `backend/architecture_*.py` | 源码摘要、模型工具循环、方案校验、后台任务、SQLite 存储 |
-| `backend/server.py` | 本地 API 与构建产物服务 |
+| `backend/server.py` | 处理 HTTP 请求并提供静态资源 |
+| `backend/project_session.py` | 管理打开的仓库、提交、分层基准和城市时间线缓存 |
+| `src/shared/` | 项目请求、DOM 工具、IndexedDB 事务和场景资源释放 |
+| `src/fonts/layout.ts`、`src/vector-text.ts` | 统一计算字宽和字体回退，供 Troika 文字和近景轮廓共用 |
 | `src/elk-layout.ts`、`src/layout-*.ts` | ELK 适配、Worker、缓存与显示几何 |
-| `src/scene.ts` | Three.js 渲染、拾取、相机及过滤 |
+| `src/scene.ts` | 项目类图的 Three.js 渲染、拾取、相机及过滤 |
+| `scripts/reference-layout.ts` | 供布局对比脚本和测试使用的旧算法，应用构建不依赖它 |
 | `src/city/` | 演化城市视图：时间线城市引擎、控制面板与时间线（`scene.ts`、`view.ts`、`city.css`） |
 | `backend/city_timeline.py` | 按提交读取 Git 对象，生成城市时间线（类度量、增删改事件、churn） |
 | `src/main.ts`、`src/studio/` | 欢迎页、文档、图元注册、编辑、展示与文件读写，详见[扩展指南](docs/studio-extensions.md) |

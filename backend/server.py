@@ -12,21 +12,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .repository import Repository
-from .city_timeline import build_timeline
-from .architecture_source import Snapshot
-from .architecture_models import validate_plan
+from .project_session import ProjectSession
 from .architecture_store import ArchitectureStore
 from .architecture_jobs import ArchitectureJobs
-from .history_store import HistoryStore, baseline_plan, project_key
-from .history_analysis import HistoryAnalysis
+from .history_store import HistoryStore
 from .model_config import ModelConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / 'samples' / 'tinydb'
-DEMO_VERSIONS = [
-    {'label': 'v4.0.0', 'sha': 'a01de8fee6a6c6b4174fcb0e54d6a5e656541e55'},
-    {'label': 'v4.8.2', 'sha': '10644a0e07ad180c5b756aba272ee6b0dbd12df8'},
-]
 
 
 def create_server(port=8765, repository=None, scope='', database=None, model_config=None, model_factory=None,
@@ -45,29 +38,18 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
             raise ValueError('项目会话不存在，请重新打开项目。')
         return session
 
-    def get_snapshot(session):
-        with session['lock']:
-            if session['snapshot'] is None:
-                session['snapshot'] = Snapshot.from_repository(session['repo'], session['sha'])
-            return session['snapshot']
-
-    def ensure_baseline(session):
-        project = session['project']
-        if history.active(project):
-            return
-        head = session['repo'].graph(session['sha'])
-        legacy = None
-        if store.has_applied_snapshot(str(session['repo'].root), session['repo'].scope, session['sha']):
-            legacy = store.current(get_snapshot(session).input_id)['applied']
-        history.initialize(project, head, legacy)
-        history.project_graph(project, head)
-
-    def selected_sha(session, revision):
-        if revision in ('HEAD', session['sha']):
-            return session['sha']
-        sha = session['repo'].history_sha(revision, session['refs'])
-        session['repo'].check_scope(sha)
-        return sha
+    def open_project(data):
+        if not isinstance(data, dict) or not isinstance(data.get('path'), str) or not isinstance(data.get('scope', ''), str):
+            raise ValueError('项目路径和源码范围必须是字符串。')
+        repo = Repository(data['path'], data.get('scope', ''), data.get('language', 'auto'))
+        info = repo.current()
+        session = ProjectSession(repo, info['head'], history, jobs)
+        ident = uuid.uuid4().hex
+        with lock:
+            if len(repositories) >= 8:
+                repositories.pop(next(iter(repositories)))
+            repositories[ident] = session
+        return dict(info, id=ident)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -103,224 +85,99 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
                 return False
             return True
 
-        def history_architecture(self, path, params, session):
-            project = session['project']
-            ensure_baseline(session)
-            if path == '/api/architecture/current':
-                sha = selected_sha(session, params.get('sha', [session['sha']])[0])
-                run, draft = history.current(project)
-                active = history.active(project)
-                if draft:
-                    manifest = history.manifest(draft['run_id'])
-                    draft = {**draft, 'mode': manifest['mode'], 'anchor': manifest['anchor']}
-                raw = session['repo'].graph(sha)
-                self.respond(200, {'commit': sha, 'input_id': active['id'],
-                                  'baselineId': active['id'],
-                                  'module_ids': sorted(raw['modulePaths']),
-                                  'applied': baseline_plan(active) if active['plan_id'] else None,
-                                  'draft': draft, 'run': jobs.get_run(run) if run else None,
-                                  'model': config.public()})
-            elif path == '/api/architecture/source':
-                active = history.active(project)
-                ident = params.get('plan', [''])[0]
-                if ident == (active['plan_id'] or active['id']):
-                    payload = active['payload']
-                else:
-                    payload = store.get_history_plan(ident, project)['payload']
-                sha = params.get('sha', [''])[0]
-                file = params.get('path', [''])[0]
-                line = int(params.get('line', ['1'])[0])
-                if not any((e.get('sha'), e['path'], e['start_line']) == (sha, file, line)
-                           for a in payload['assignments'] for e in a['evidence']):
-                    raise ValueError('未找到该方案的源码依据。')
-                snapshot = Snapshot.from_repository(session['repo'], sha, paths={file}, allow_empty=True)
-                self.respond(200, {**snapshot.call_tool('read_file', {'path': file, 'start_line': max(1, line-3),
-                                                                     'end_line': line+25}), 'sha': sha})
-            elif re.fullmatch(r'/api/architecture/jobs/[a-f0-9]{32}', path):
-                ident = path.rsplit('/', 1)[1]
-                if not history.owns_run(ident, project):
-                    raise ValueError('任务不属于当前项目。')
-                self.respond(200, jobs.get_run(ident))
-            else:
-                self.respond(404, {'error': '接口不存在。'})
+        def not_found(self):
+            self.respond(404, {'error': '接口不存在。'})
 
-        def history_action(self, data, session):
-            project, repo = session['project'], session['repo']
-            ensure_baseline(session)
+        def static_file(self, path):
+            dist = (ROOT / 'dist').resolve()
+            target = (dist / (unquote(path).lstrip('/') if path != '/' else 'index.html')).resolve()
+            if not target.is_relative_to(dist) or not target.is_file():
+                return self.respond(404, {'error': '页面不存在，请先运行 npm run build。'})
+            raw = target.read_bytes()
+            mime = mimetypes.guess_type(str(target))[0] or 'application/octet-stream'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript' if target.suffix == '.js' else mime)
+            self.send_header('Content-Length', str(len(raw)))
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def read_api(self, path, query):
+            if path == '/api/config':
+                return self.respond(200, {'samplePath': str(sample_path), 'sampleAvailable': sample_path.is_dir(),
+                                          'initialPath': repository or str(sample_path),
+                                          'initialScope': scope if repository else 'tinydb',
+                                          'initialLanguage': language if repository else 'python',
+                                          'versions': [], 'model': config.public()})
+            architecture = path.startswith('/api/architecture/')
+            if not architecture and path not in ('/api/graph', '/api/history', '/api/city-timeline'):
+                return self.not_found()
+            params = {key: values[0] for key, values in query.items()}
+            session = get_session(params.get('repo', ''))
+            historical = query.get('history') == ['1']
+            if architecture and historical:
+                session.ensure_baseline()
+            sha = params.get('sha', session.head)
+            if path == '/api/graph':
+                result = session.graph(sha)
+            elif path == '/api/history':
+                result = session.commits(int(params.get('offset', 0)), int(params.get('limit', 60)),
+                                         query.get('refresh') == ['1'])
+            elif path == '/api/city-timeline':
+                result = session.timeline(int(params.get('sample', 0)))
+            elif path == '/api/architecture/current':
+                result = session.current(historical, sha)
+            elif path == '/api/architecture/source':
+                result = session.source(historical, params.get('plan', ''), params.get('sha', ''),
+                                        params.get('path', ''), int(params.get('line', 1)))
+            elif match := re.fullmatch(r'/api/architecture/jobs/([a-f0-9]{32})', path):
+                result = session.job(historical, match[1])
+            else:
+                return self.not_found()
+            self.respond(200, result)
+
+        def write_api(self):
+            if self.path != '/api/open' and not self.path.startswith('/api/architecture/'):
+                return self.not_found()
+            length = int(self.headers.get('Content-Length', 0))
+            if length <= 0 or length > 8192:
+                raise ValueError('请求内容为空或过大。')
+            data = json.loads(self.rfile.read(length))
+            if self.path == '/api/open':
+                return self.respond(200, open_project(data))
+            if not isinstance(data, dict) or not isinstance(data.get('repo'), str):
+                raise ValueError('缺少项目会话。')
+            session = get_session(data['repo'])
+            historical = data.get('history') is True or 'mode' in data
+            if historical:
+                session.ensure_baseline()
             if self.path == '/api/architecture/analyze':
-                sha = selected_sha(session, data.get('sha', session['sha']))
-                graph = history.project_graph(project, repo.graph(sha))
-                active = history.active(project)
-                if active['id'] != graph['baselineId']:
-                    raise ValueError('分层基准已变化，请重试分析。')
-                context = HistoryAnalysis.start(repo, project, active, graph, history.symbols(project), data.get('mode'))
-                self.respond(202, jobs.start(context))
-                return
+                return self.respond(202, session.analyze(historical, data))
             match = re.fullmatch(r'/api/architecture/plans/([a-f0-9]{32})/(apply|discard)', self.path)
             if not match:
-                self.respond(404, {'error': '接口不存在。'})
-                return
-            ident, action = match.groups()
-            plan = store.get_history_plan(ident, project)
-            if action == 'discard':
-                self.respond(200, store.discard(ident, plan['input_id']))
-                return
-            manifest = history.manifest(plan['run_id'])
-            active = history.active(project)
-            if active['plan_id'] == ident:
-                self.respond(200, baseline_plan(active))
-                return
-            if active['id'] != manifest['base']:
-                raise ValueError('分层基准已变化，请重新分析。')
-            payload = HistoryAnalysis(repo, project, manifest).validate(plan['payload'])
-            self.respond(200, baseline_plan(history.apply(project, plan, manifest, payload)))
+                return self.not_found()
+            self.respond(200, session.update_plan(historical, *match.groups()))
 
-        def do_GET(self):
+        def dispatch(self):
             if not self.trusted_request():
                 return
-            url = urlsplit(self.path)
             try:
-                if url.path == '/api/config':
-                    self.respond(200, {'samplePath': str(sample_path), 'sampleAvailable': sample_path.is_dir(),
-                                       'initialPath': repository or str(sample_path), 'initialScope': scope if repository else 'tinydb',
-                                       'initialLanguage': language if repository else 'python', 'versions': [], 'model': config.public()})
-                elif url.path == '/api/graph':
-                    params = parse_qs(url.query)
-                    session = get_session(params.get('repo', [''])[0])
-                    repo = session['repo']
-                    revision = params.get('sha', [session['sha']])[0]
-                    sha = selected_sha(session, revision)
-                    ensure_baseline(session)
-                    self.respond(200, history.project_graph(session['project'], repo.graph(sha)))
-                elif url.path == '/api/history':
-                    params = parse_qs(url.query)
-                    session = get_session(params.get('repo', [''])[0])
-                    offset = int(params.get('offset', ['0'])[0])
-                    limit = int(params.get('limit', ['60'])[0])
-                    with session['lock']:
-                        if params.get('refresh') == ['1']:
-                            refs = session['repo'].history_refs(session['repo'].resolve('HEAD'))
-                            page = session['repo'].history_page(refs, offset, limit)
-                            session['refs'] = refs
-                        else:
-                            page = session['repo'].history_page(session['refs'], offset, limit)
-                    self.respond(200, page)
-                elif url.path == '/api/city-timeline':
-                    params = parse_qs(url.query)
-                    session = get_session(params.get('repo', [''])[0])
-                    sample = int(params.get('sample', ['0'])[0])
-                    repo = session['repo']
-                    head = session['sha']
-                    key = (head, sample, repo.scope, repo.language)
-                    with session['lock']:
-                        cached = session.get('city')
-                        if not cached or cached['key'] != key:
-                            cached = {'key': key, 'data': build_timeline(repo, sample, head=head)}
-                            session['city'] = cached
-                    self.respond(200, cached['data'])
-                elif url.path.startswith('/api/architecture/'):
-                    params = parse_qs(url.query)
-                    session = get_session(params.get('repo', [''])[0])
-                    if params.get('history') == ['1']:
-                        self.history_architecture(url.path, params, session)
-                        return
-                    snapshot = get_snapshot(session)
-                    if url.path == '/api/architecture/current':
-                        current = store.current(snapshot.input_id)
-                        if current['run']:
-                            current['run'] = jobs.get_run(current['run']['id'])
-                        self.respond(200, {**current, 'input_id': snapshot.input_id,
-                                          'commit': snapshot.commit, 'module_ids': list(snapshot.modules), 'model': config.public()})
-                    elif url.path == '/api/architecture/source':
-                        line = int(params.get('line', ['1'])[0])
-                        self.respond(200, snapshot.call_tool('read_file', {'path': params.get('path', [''])[0],
-                                         'start_line': max(1, line - 3), 'end_line': line + 25}))
-                    elif re.fullmatch(r'/api/architecture/jobs/[a-f0-9]{32}', url.path):
-                        run = jobs.get_run(url.path.rsplit('/', 1)[1])
-                        if run['input_id'] != snapshot.input_id:
-                            raise ValueError('任务不属于当前项目。')
-                        self.respond(200, run)
-                    else:
-                        self.respond(404, {'error': '接口不存在。'})
-                elif url.path.startswith('/api/'):
-                    self.respond(404, {'error': '接口不存在。'})
-                else:
-                    dist = (ROOT / 'dist').resolve()
-                    target = (dist / unquote(url.path).lstrip('/')).resolve()
-                    if url.path == '/':
-                        target = dist / 'index.html'
-                    if not target.is_relative_to(dist) or not target.is_file():
-                        self.respond(404, {'error': '页面不存在，请先运行 npm run build。'})
-                        return
-                    raw = target.read_bytes()
-                    mime = mimetypes.guess_type(str(target))[0] or 'application/octet-stream'
-                    if target.suffix == '.js':
-                        mime = 'text/javascript'
-                    self.send_response(200)
-                    self.send_header('Content-Type', mime)
-                    self.send_header('Content-Length', str(len(raw)))
-                    self.send_header('X-Content-Type-Options', 'nosniff')
-                    self.end_headers()
-                    self.wfile.write(raw)
+                if self.command == 'POST':
+                    return self.write_api()
+                url = urlsplit(self.path)
+                if url.path.startswith('/api/'):
+                    return self.read_api(url.path, parse_qs(url.query))
+                self.static_file(url.path)
             except ConnectionError:
-                pass
+                self.close_connection = True
             except sqlite3.Error:
-                self.respond(500, {'error': '数据库读写失败，请检查 data 目录权限或磁盘空间。'})
+                message = ('数据库读写失败，方案未应用。请检查 data 目录。' if self.command == 'POST'
+                           else '数据库读写失败，请检查 data 目录权限或磁盘空间。')
+                self.respond(500, {'error': message})
             except (ValueError, OSError, RecursionError) as exc:
                 self.respond(400, {'error': str(exc)})
 
-        def do_POST(self):
-            if not self.trusted_request():
-                return
-            if self.path != '/api/open' and not self.path.startswith('/api/architecture/'):
-                self.respond(404, {'error': '接口不存在。'})
-                return
-            try:
-                length = int(self.headers.get('Content-Length', 0))
-                if length <= 0 or length > 8192:
-                    raise ValueError('请求内容为空或过大。')
-                data = json.loads(self.rfile.read(length))
-                if self.path.startswith('/api/architecture/'):
-                    if not isinstance(data, dict) or not isinstance(data.get('repo'), str):
-                        raise ValueError('缺少项目会话。')
-                    session = get_session(data['repo'])
-                    if data.get('history') is True or 'mode' in data:
-                        self.history_action(data, session)
-                        return
-                    snapshot = get_snapshot(session)
-                    if self.path == '/api/architecture/analyze':
-                        self.respond(202, jobs.start(snapshot))
-                    else:
-                        match = re.fullmatch(r'/api/architecture/plans/([a-f0-9]{32})/(apply|discard)', self.path)
-                        if match is None:
-                            self.respond(404, {'error': '接口不存在。'})
-                            return
-                        ident, action = match.groups()
-                        if action == 'apply':
-                            plan = store.get_plan(ident, snapshot.input_id)
-                            validate_plan(plan['payload'], snapshot)
-                            result = store.apply(ident, snapshot.input_id)
-                        else:
-                            result = store.discard(ident, snapshot.input_id)
-                        self.respond(200, result)
-                    return
-                if not isinstance(data, dict) or not isinstance(data.get('path'), str) or not isinstance(data.get('scope', ''), str):
-                    raise ValueError('项目路径和源码范围必须是字符串。')
-                repo = Repository(data['path'], data.get('scope', ''), data.get('language', 'auto'))
-                info = repo.current()
-                session = uuid.uuid4().hex
-                opened = {'repo': repo, 'sha': info['head'], 'snapshot': None, 'lock': threading.Lock(),
-                          'project': project_key(repo), 'refs': repo.history_refs(info['head'])}
-                with lock:
-                    if len(repositories) >= 8:
-                        repositories.pop(next(iter(repositories)))
-                    repositories[session] = opened
-                info['id'] = session
-                self.respond(200, info)
-            except sqlite3.Error:
-                self.respond(500, {'error': '数据库读写失败，方案未应用。请检查 data 目录。'})
-            except (ValueError, OSError) as exc:
-                self.respond(400, {'error': str(exc)})
+        do_GET = do_POST = dispatch
 
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     server.daemon_threads = True
@@ -328,7 +185,7 @@ def create_server(port=8765, repository=None, scope='', database=None, model_con
 
 
 def main():
-    parser = argparse.ArgumentParser(description='4D UML: Python and Java projects → Three.js class diagram')
+    parser = argparse.ArgumentParser(description='DimScope local diagram and repository service')
     parser.add_argument('--repo', help='Git 仓库根目录；默认 TinyDB 样例')
     parser.add_argument('--scope', default='', help='仓库内源码子目录，例如 src 或 tinydb')
     parser.add_argument('--language', choices=('auto', 'python', 'java'), default='auto', help='源码语言')
@@ -340,7 +197,7 @@ def main():
         parser.error('请先在项目根目录运行 npm install 和 npm run build。')
     server = create_server(args.port, args.repo, args.scope, database=args.database, language=args.language)
     url = f'http://127.0.0.1:{server.server_port}'
-    print(f'4D UML Demo: {url}', flush=True)
+    print(f'DimScope: {url}', flush=True)
     if args.open:
         webbrowser.open(url)
     try:

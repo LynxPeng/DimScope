@@ -1,3 +1,4 @@
+import { objectStore } from '../shared/indexed-db';
 import type { Diagram } from './diagram.ts';
 import { parseDiagram } from './diagram.ts';
 declare global {
@@ -11,24 +12,7 @@ declare global {
 }
 export const desktop = window.dimScope;
 type Draft = { id: string; updated: number; doc: Diagram };
-let database: Promise<IDBDatabase> | undefined;
-function db() {
-  return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('dimscope-studio', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('drafts', { keyPath: 'id' });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  }));
-}
-async function transaction<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>) {
-  const database = await db();
-  return new Promise<T>((resolve, reject) => {
-    const tx = database.transaction('drafts', mode);
-    const request = run(tx.objectStore('drafts'));
-    tx.oncomplete = () => resolve(request.result);
-    tx.onabort = () => reject(tx.error);
-  });
-}
+const transaction = objectStore('dimscope-studio', 'drafts', 'id');
 export const drafts = {
   async list(): Promise<Draft[]> {
     const result: Draft[] = await transaction('readonly', (s) => s.getAll());

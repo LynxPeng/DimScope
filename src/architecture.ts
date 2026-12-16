@@ -1,14 +1,8 @@
+import { request } from './shared/api';
+import { escapeHTML as esc } from './shared/dom';
 import type {AnalysisMode, ArchitectureCurrent, ArchitecturePlan, ArchitectureRun, Graph} from './types';
 
-const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const toolNames: Record<string,string> = {read_file:'阅读源码',read_symbols:'查看类与函数',get_module_details:'查看模块',search_project:'搜索项目',submit_architecture:'提交分层方案'};
-
-async function request<T>(url: string, data?: unknown): Promise<T> {
-  const response = await fetch(url,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || '请求失败，请重试。');
-  return result;
-}
 
 export class ArchitecturePanel {
   private host: HTMLElement;

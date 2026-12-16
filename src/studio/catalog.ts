@@ -1,4 +1,5 @@
-import { VectorPanel, fitLine } from '../vector-text';
+import { fitLine } from '../fonts/layout';
+import { VectorPanel } from '../vector-text';
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { makeShape } from './diagram.ts';

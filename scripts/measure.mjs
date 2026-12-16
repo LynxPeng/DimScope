@@ -4,7 +4,7 @@ const browser = await chromium.launch({channel: 'chrome', headless: true});
 try {
   const page = await browser.newPage({viewport: {width: 1600, height: 1000}});
   const start = performance.now();
-  await page.goto('http://127.0.0.1:8765');
+  await page.goto(new URL('/?workspace=project', process.env.DIMSCOPE_TEST_URL || 'http://127.0.0.1:8765').href);
   await page.locator('#status').filter({hasText: '已就绪'}).waitFor();
   const initialMs = Math.round(performance.now() - start);
   await page.getByRole('button', {name: '水平类框', exact: true}).click();

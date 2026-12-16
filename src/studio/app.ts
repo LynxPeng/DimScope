@@ -1,16 +1,17 @@
+import { getConfig } from '../shared/api';
+import { byId as $, escapeHTML as esc } from '../shared/dom';
 import './studio.css';
 import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes } from './diagram';
 import type { Diagram, Vec } from './diagram';
 import { catalog, createShape, linkTypes } from './catalog';
 import { templates } from './templates';
 import { desktop, drafts, openFile, saveFile } from './files';
-import { projectImporter, samplePath } from './project';
+import { projectImporter } from './project';
 import { Viewport } from './viewport';
 import type { Tool } from './viewport';
-import { welcome, workspace, inspector, cmd, esc } from './ui';
+import { welcome, workspace, inspector, button, shapeFields } from './ui';
 import { icon } from './icons';
 
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const root = $('app');
 const modal = document.createElement('dialog'),
   toast = document.createElement('div');
@@ -62,26 +63,12 @@ async function home() {
   try {
     const recent = await drafts.list();
     if (generation !== ticket) return;
-    $('recent').innerHTML = recent.length
-      ? recent
-          .map(
-            ({ id, doc, updated }) =>
-              '<div class="row"><button data-action="recent:' +
-              esc(id) +
-              '">' +
-              icon('File', 18) +
-              '<b>' +
-              esc(doc.title) +
-              '</b><span>' +
-              doc.shapes.length +
-              ' 个图形</span><time>' +
-              new Date(updated).toLocaleString('zh-CN', { hour12: false }) +
-              '</time></button>' +
-              cmd('forget:' + id, '删除本机草稿', 'Trash2', '', true) +
-              '</div>',
-          )
-          .join('')
-      : empty;
+    $('recent').innerHTML = recent.map(({id,doc,updated}) => {
+      const time = new Date(updated).toLocaleString('zh-CN', {hour12:false});
+      return `<div class="row"><button data-action="recent:${esc(id)}">
+        ${icon('File',18)}<b>${esc(doc.title)}</b><span>${doc.shapes.length} 个图形</span><time>${time}</time></button>
+        ${button('forget:'+id,'删除本机草稿','Trash2','',true)}</div>`;
+    }).join('') || empty;
   } catch {
     $('recent').textContent = '无法读取本机草稿。仍可打开或保存图表文件。';
   }
@@ -112,21 +99,10 @@ function refresh(keepFields = false) {
         : doc.shapes.length
           ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
           : '从左侧拖入图形，或通过“文件”导入项目';
-  $('objects').innerHTML =
-    all
-      .map(
-        (n) =>
-          '<button data-action="pick:' +
-          esc(n.id) +
-          '" aria-pressed="' +
-          (n.id === selected) +
-          '">' +
-          icon('from' in n ? 'Link2' : 'Box', 15) +
-          '<span>' +
-          esc(n.name || linkTypes.get(n.kind)?.title || n.kind) +
-          '</span></button>',
-      )
-      .join('') || '<p>暂无对象</p>';
+  $('objects').innerHTML = all.map(n =>
+    `<button data-action="pick:${esc(n.id)}" aria-pressed="${n.id===selected}">
+      ${icon('from' in n ? 'Link2' : 'Box',15)}<span>${esc(n.name || linkTypes.get(n.kind)?.title || n.kind)}</span></button>`
+  ).join('') || '<p>暂无对象</p>';
   if (!keepFields) $('inspector').innerHTML = inspector(doc, current);
   for (const [command, disabled] of Object.entries({
     undo: !editor.canUndo,
@@ -225,7 +201,7 @@ async function open(doc: Diagram, id: string = uid()) {
 function dialog(title: string, content: string) {
   modal.setAttribute('aria-label', title);
   modal.innerHTML =
-    '<div class="dialog-title">' + title + cmd('close', '关闭', 'X', '', true) + '</div>' + content;
+    '<div class="dialog-title">' + title + button('close', '关闭', 'X', '', true) + '</div>' + content;
   modal.querySelector('button')!.onclick = () => modal.close();
   modal.showModal();
 }
@@ -236,26 +212,10 @@ function editContent(id: string) {
   const fields = Object.entries(def?.fields ?? {});
   dialog(
     '编辑 ' + esc(def?.title ?? '图形'),
-    '<form class="content-editor"><label>' +
-      (node.kind === 'uml' ? '类名' : '名称') +
-      '<input name="title" autocomplete="off" autofocus value="' +
-      esc(node.name) +
-      '"></label>' +
-      fields
-        .map(
-          ([key, label], i) =>
-            '<label>' +
-            esc(label) +
-            '<textarea name="field' +
-            i +
-            '" rows="' +
-            (key === 'attributes' || key === 'methods' ? 4 : 1) +
-            '">' +
-            esc(node.data[key]) +
-            '</textarea></label>',
-        )
-        .join('') +
-      '<div class="actions"><button type="button">取消</button><button class="primary" type="submit">保存</button></div></form>',
+    `<form class="content-editor"><label>${node.kind==='uml'?'类名':'名称'}
+      <input name="title" autocomplete="off" autofocus value="${esc(node.name)}"></label>
+      ${shapeFields(node,true)}
+      <div class="actions"><button type="button">取消</button><button class="primary" type="submit">保存</button></div></form>`,
   );
   const form = modal.querySelector('form')!;
   form.querySelector('input')!.select();
@@ -312,7 +272,7 @@ function importProject() {
     };
   $('sample').onclick = async () => {
     try {
-      form.path.value = await samplePath(controller.signal);
+      form.path.value = (await getConfig(controller.signal)).samplePath;
       form.scope.value = 'tinydb';
       form.language.value = 'python';
     } catch (e) {

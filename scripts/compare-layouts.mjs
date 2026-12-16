@@ -1,7 +1,8 @@
 import {readFile,writeFile} from 'node:fs/promises';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import {layoutWithElk,edgeKey} from '../src/elk-layout.ts';
-import {layoutLayers,routeOnBoard,CARD_WIDTH,CARD_DEPTH} from '../src/layout.ts';
+import {layoutLayers, routeOnBoard} from './reference-layout.ts';
+import {CARD_WIDTH,CARD_DEPTH} from '../src/layout.ts';
 const graph=JSON.parse(await readFile('artifacts/requests-layout-input.json','utf8'));
 function measure(layout,layer){
  const board=layout.boards.find(b=>b.layer===layer),ids=new Set(board.ids);
