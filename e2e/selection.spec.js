@@ -111,7 +111,7 @@ test('both 3D arrows move only Y, cancel restores the selection, top view disabl
   expect(await arrows(page)).toHaveLength(0);
 });
 
-test('left marquee selects and moves a group, middle rotates, right pans', async ({page}) => {
+test('left marquee selects and moves a group, middle pans, right rotates', async ({page}) => {
   for (let i = 0; i < 3; i++) await page.locator('.library [data-action="add:box"]').click();
   await page.locator('#angle').selectOption('top');
   const r = await canvas(page).boundingBox();
@@ -138,9 +138,9 @@ test('left marquee selects and moves a group, middle rotates, right pans', async
   expect(depth[0]).toBeGreaterThan(0);
   expect(depth[0]).toBe(depth[1]);
   expect(depth[2]).toBe(0);
-  await drag(page, startX, startY, 35, -70, 'right');
+  await drag(page, startX, startY, 35, -70, 'middle');
   await expect(page.locator('#angle')).toHaveValue('top');
-  await drag(page, startX, startY, 30, -115, 'middle');
+  await drag(page, startX, startY, 30, -115, 'right');
   await expect(page.locator('#angle')).toHaveValue('free');
   await expect.poll(async () => (await arrows(page)).length).toBeGreaterThan(0);
 });

@@ -1,4 +1,5 @@
 import { OrthographicCamera, Vector2, Vector3 } from 'three';
+import { primary } from './mouse';
 import type { Shape, Vec } from './diagram.ts';
 
 // Signs in the local X/Z plane. The top view places +X right and +Z down.
@@ -67,6 +68,7 @@ export class ResizeHandles {
           : grip === 'e' || grip === 'w'
             ? '拖动调整宽度'
             : '拖动调整纵深';
+      button.oncontextmenu = e => e.preventDefault();
       button.onpointerdown = (e) => this.begin(e, grip, button);
       button.onpointermove = (e) => this.move(e);
       button.onpointerup = (e) => this.end(e);
@@ -121,7 +123,7 @@ export class ResizeHandles {
     }
   }
   private begin(e: PointerEvent, grip: Grip, button: HTMLButtonElement) {
-    if (!this.node || this.gesture || !e.isPrimary || e.button !== 0) return;
+    if (!this.node || this.gesture || !e.isPrimary || !primary(e)) return;
     const [sx, sz] = directions[grip];
     const diagonal = this.project(this.node, sx, sz).sub(this.project(this.node, -sx, -sz));
     if (diagonal.lengthSq() < 1) return;

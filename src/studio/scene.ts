@@ -102,9 +102,11 @@ export const angles: Record<string, Vec> = {
   top: [0, 1, 0.0001],
 };
 
-export function fit(camera: T.OrthographicCamera, target: T.Vector3, content: T.Object3D, angle?: Vec) {
+export function fit(camera: T.OrthographicCamera, target: T.Vector3, content: T.Object3D, angle?: Vec, focus?: Set<string>) {
   const direction = angle ? new T.Vector3(...angle) : camera.position.clone().sub(target);
-  const bounds = new T.Box3().setFromObject(content);
+  const items = focus ? content.children.filter(item => focus.has(item.userData.id)) : content.children;
+  const bounds = new T.Box3();
+  for (const item of items) bounds.expandByObject(item);
   bounds.getCenter(target);
   camera.position
     .copy(target)
@@ -113,12 +115,12 @@ export function fit(camera: T.OrthographicCamera, target: T.Vector3, content: T.
   camera.lookAt(target);
   camera.updateMatrixWorld();
   const projected = new T.Box3();
-  for (const item of content.children) {
+  for (const item of items) {
     const box = new T.Box3().setFromObject(item);
     if (!box.isEmpty()) projected.union(box.applyMatrix4(camera.matrixWorldInverse));
   }
   const size = projected.getSize(new T.Vector3());
-  camera.zoom = content.children.length
+  camera.zoom = items.length
     ? Math.min(
         15,
         ((camera.right - camera.left) / Math.max(size.x, 1)) * 0.8,

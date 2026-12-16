@@ -9,7 +9,8 @@ import { desktop, drafts, openFile, saveFile } from './files';
 import { projectImporter } from './project';
 import { Viewport } from './viewport';
 import type { Tool } from './viewport';
-import { welcome, workspace, inspector, button, shapeFields } from './ui';
+import { mouseForm, bindMouseForm, shortcut, mouse } from './mouse';
+import { welcome, workspace, inspector, button, shapeFields, contextItems } from './ui';
 import { icon } from './icons';
 
 const root = $('app');
@@ -81,13 +82,14 @@ function assignTool(next: Tool) {
   }
 }
 function canvasHint(empty: boolean, resizable: boolean) {
-  if (tool === 'orbit') return '拖动旋转视角 · 右键平移 · 滚轮缩放';
-  if (tool === 'pan') return '拖动平移视角 · 中键旋转 · 滚轮缩放';
+  const orbit = shortcut('orbit') + '旋转', pan = shortcut('pan') + '平移';
+  if (tool === 'orbit') return `${shortcut('primary')}旋转视角 · ${pan} · 滚轮缩放`;
+  if (tool === 'pan') return `${shortcut('primary')}平移视角 · ${orbit} · 滚轮缩放`;
   if (tool === 'link') return selected.size ? '点击目标图形完成连接 · Esc 取消' : '点击起点图形';
   if (empty) return '从左侧拖入图形，或通过“文件”导入项目';
   if (selected.size > 1) return '拖动任一选中图形整体移动 · 斜视时拖动箭头升降 · Esc 取消';
-  if (resizable) return '双击编辑 · 拖角或拖边调整尺寸 · 中键旋转后可拖动箭头升降';
-  return '左键框选 · 拖动箭头升降 · 中键旋转 · 右键平移';
+  if (resizable) return `双击编辑 · 拖角或拖边调整尺寸 · ${orbit}后可拖动箭头升降`;
+  return `${shortcut('primary')}框选 · ${pan} · ${orbit} · ${shortcut('menu')}单击打开菜单`;
 }
 
 function refresh(keepFields = false) {
@@ -111,6 +113,7 @@ function refresh(keepFields = false) {
     undo: !editor.canUndo,
     redo: !editor.canRedo,
     recall: !doc.camera,
+    focus: !selected.size,
     delete: !selected.size,
     copy: !current || 'from' in current,
   })) {
@@ -171,6 +174,7 @@ async function open(doc: Diagram, id: string = uid()) {
   try {
     viewport = new Viewport($('stage'), {
       choose,
+      menu: showMenu,
       select(ids) {
         selected = ids;
         refresh();
@@ -316,6 +320,39 @@ function importProject() {
     }
   };
 }
+function hideMenu() {
+  root.querySelector<HTMLElement>('#canvas-menu:popover-open')?.hidePopover();
+}
+function showMenu(id: string, x: number, y: number) {
+  if (!editor || modal.open) return;
+  root.querySelectorAll('nav details[open]').forEach(d => d.removeAttribute('open'));
+  const menu = $('canvas-menu');
+  const views = ['fit', 'iso', 'top', 'front', 'side'];
+  if (editor.presenting) {
+    menu.innerHTML = contextItems([views, ['exit']]);
+  } else if (id) {
+    if (tool !== 'select') assignTool('select');
+    if (!selected.has(id)) selected = new Set([id]);
+    const single = selected.size === 1 && editor.doc.shapes.some(n => n.id === id);
+    menu.innerHTML = contextItems([single ? ['edit', 'copy', 'focus'] : ['focus'], ['delete']]);
+    refresh();
+  } else {
+    menu.innerHTML = contextItems([['undo', 'redo'], views, ['mouse']]);
+    menu.querySelector<HTMLButtonElement>('[data-action=undo]')!.disabled = !editor.canUndo;
+    menu.querySelector<HTMLButtonElement>('[data-action=redo]')!.disabled = !editor.canRedo;
+  }
+  menu.showPopover();
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
+  menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({preventScroll:true});
+}
+window.addEventListener('blur', hideMenu);
+window.addEventListener('resize', hideMenu);
+root.addEventListener('wheel', hideMenu, {passive:true});
+root.addEventListener('pointerdown', e => {
+  if (!(e.target as Element).closest('#canvas-menu')) hideMenu();
+}, true);
+
 function present(value: boolean) {
   if (!editor || editor.presenting === value) return;
   editor.presenting = value;
@@ -324,6 +361,7 @@ function present(value: boolean) {
   refresh();
 }
 async function action(id: string) {
+  hideMenu();
   root.querySelectorAll('details[open]').forEach((el) => {
     if (el.closest('nav')) el.removeAttribute('open');
   });
@@ -363,10 +401,13 @@ async function action(id: string) {
       location.assign('/?workspace=project');
       return;
     }
+    case 'mouse':
+      dialog('鼠标设置', mouseForm());
+      return bindMouseForm(modal, () => refresh());
     case 'help':
       return dialog(
         '操作指南',
-        '<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>左键拖动空白处，选中中心落在框内的图形。拖动选中图形可整体移动，拖动上下箭头或按 Shift 拖动可调整高度。完全俯视时只能在平面内移动。按 Esc 取消拖动。</p><p>按住中键旋转，右键平移，滚轮缩放。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
+        `<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>${shortcut('primary')}拖动空白处框选，按 Ctrl 单击增减选择。拖动选中图形可整体移动，拖动上下箭头或按 Shift 拖动可调整高度。完全俯视时只能在平面内移动。按 Esc 取消拖动。</p><p>${shortcut('pan')}拖动平移，${shortcut('orbit')}拖动旋转${mouse.alternate ? '，也可用' + shortcut('alternate') + '旋转' : ''}，滚轮缩放。按 F 聚焦选区，未选择时适应窗口。</p><p>${shortcut('menu')}单击打开快捷菜单。通过“工具 → 鼠标设置”更改按键。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>`,
       );
   }
   if (!editor || !viewport) return;
@@ -408,6 +449,12 @@ async function action(id: string) {
       break;
     case 'add':
       insert(key);
+      break;
+    case 'edit':
+      if (selected.size === 1) editContent([...selected][0]);
+      break;
+    case 'focus':
+      viewport.fit('focus');
       break;
     case 'delete':
       if (selected.size) edit((d) => remove(d, selected));
@@ -518,6 +565,21 @@ root.addEventListener('change', (e) => {
 });
 window.addEventListener('keydown', (e) => {
   if (modal.open || e.altKey) return;
+  const menu = root.querySelector<HTMLElement>('#canvas-menu:popover-open');
+  if (menu) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:enabled'));
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[(index + items.length + (e.key === 'ArrowDown' ? 1 : -1)) % items.length].focus();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideMenu();
+      return;
+    }
+  }
   if (e.key === 'Escape' && viewport?.cancelGesture()) {
     e.preventDefault();
     return;
@@ -532,7 +594,7 @@ window.addEventListener('keydown', (e) => {
   const map: Record<string, string> =
     e.ctrlKey || e.metaKey
       ? { s: 'save', o: 'open', n: 'new', z: e.shiftKey ? 'redo' : 'undo', y: 'redo', d: 'copy' }
-      : { delete: 'delete', escape: 'exit', f: 'fit', f5: 'present', c: 'link', v: 'select', '?': 'help' };
+      : { delete: 'delete', escape: 'exit', f: selected.size && !editor?.presenting ? 'focus' : 'fit', f5: 'present', c: 'link', v: 'select', '?': 'help' };
   if (map[key]) {
     e.preventDefault();
     if (typing) (e.target as HTMLElement).blur();

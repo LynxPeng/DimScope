@@ -7,8 +7,10 @@ import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
 import { catalog } from './catalog.ts';
 import { ResizeHandles } from './resize.ts';
 import { translate } from './diagram';
+import { navigation, primary } from './mouse';
 import { SelectionOverlay } from './selection';
 
+const CLICK_THRESHOLD = 4;
 export type Tool = 'select' | 'link' | 'pan' | 'orbit';
 type Actions = {
   choose: (id: string) => void;
@@ -19,6 +21,7 @@ type Actions = {
   zoom: (value: number) => void;
   insert: (key: string, point: Vec) => void;
   rotate: () => void;
+  menu: (id: string, x: number, y: number) => void;
 };
 export class Viewport {
   private renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -41,13 +44,17 @@ export class Viewport {
   private handles: ResizeHandles;
   private selected = new Set<string>();
   private clicked = '';
+  private clickTime = 0;
+  private cameraDrag?: {
+    pointer: number; x: number; y: number; menu: boolean; orbit: boolean; moved: boolean; cancelled?: boolean;
+  };
   private doc!: Diagram;
   private actions: Actions;
   private tool: Tool = 'select';
   private presenting = false;
   private drag?: {
     pointer: number; start: T.Vector2; id: string; node?: Shape; ids: Set<string>;
-    axis: boolean; delta?: Vec; marquee?: boolean;
+    axis: boolean; toggle: boolean; delta?: Vec; marquee?: boolean;
   };
   private initialZoom = 1;
   constructor(host: HTMLElement, actions: Actions) {
@@ -77,8 +84,6 @@ export class Viewport {
     this.controls.maxPolarAngle = Math.PI * 0.98;
     this.controls.minZoom = 0.005;
     this.controls.maxZoom = 90;
-    this.controls.mouseButtons.MIDDLE = T.MOUSE.ROTATE;
-    this.controls.mouseButtons.RIGHT = T.MOUSE.PAN;
     this.controls.addEventListener('change', this.render);
     this.canvas.addEventListener('webglcontextrestored', this.render);
     const resize = () => {
@@ -167,36 +172,66 @@ export class Viewport {
   private begin(e: PointerEvent, id: string, axis = false) {
     e.preventDefault();
     e.stopImmediatePropagation();
-    this.clicked = '';
     this.canvas.focus({ preventScroll: true });
     this.canvas.setPointerCapture(e.pointerId);
     this.drag = {
       pointer: e.pointerId, start: new T.Vector2(e.clientX, e.clientY), id, axis,
+      toggle: this.tool === 'select' && (e.ctrlKey || e.metaKey),
       node: this.doc.shapes.find(n => n.id === id),
       ids: this.selected.has(id) ? this.selected : new Set([id]),
     };
     if (axis) this.canvas.style.cursor = 'ns-resize';
   }
-  private down = (e: PointerEvent) => {
-    this.clicked = '';
-    if (this.presenting || e.button !== 0 || !e.isPrimary || this.tool === 'orbit' || this.tool === 'pan') return;
-    this.setRay(e);
-    if (this.tool === 'select' && this.overlay.hit(this.ray)) {
-      const [id] = this.selected;
-      return this.begin(e, id, true);
-    }
+  private pick() {
     let root = this.ray.intersectObjects(this.content.children, true)[0]?.object;
     while (root?.parent && root.parent !== this.content) root = root.parent;
-    this.begin(e, root?.userData.id ?? '');
+    return root?.userData.id ?? '';
+  }
+  private down = (e: PointerEvent) => {
+    if (!e.isPrimary || this.drag) return;
+    this.cameraDrag = undefined;
+    const editing = primary(e);
+    if (!editing || this.tool === 'orbit' || this.tool === 'pan') {
+      this.clicked = '';
+      if (e.pointerType === 'touch') return;
+      const { action, menu } = editing ? { action: this.tool, menu: false } : navigation(e);
+      if (!action && !menu) return e.stopImmediatePropagation();
+      e.preventDefault();
+      this.canvas.focus({ preventScroll: true });
+      const orbit = action === 'orbit';
+      this.cameraDrag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, menu, orbit, moved: false };
+      // OrbitControls swaps PAN and ROTATE internally when Shift or Ctrl is down.
+      const swap = e.shiftKey || e.ctrlKey || e.metaKey;
+      const button = (['LEFT', 'MIDDLE', 'RIGHT'] as const)[e.button];
+      this.controls.mouseButtons[button] = action ? (orbit !== swap ? T.MOUSE.ROTATE : T.MOUSE.PAN) : null;
+      return;
+    }
+    if (this.presenting) return;
+    this.setRay(e);
+    if (this.tool === 'select' && this.overlay.hit(this.ray)) {
+      const node = this.doc.shapes.find(n => this.selected.has(n.id));
+      if (node) return this.begin(e, node.id, true);
+    }
+    this.begin(e, this.pick());
   };
   private move = (e: PointerEvent) => {
+    const camera = this.cameraDrag;
+    if (camera && e.pointerId === camera.pointer) {
+      if (camera.cancelled) return e.stopPropagation();
+      if (!camera.moved) {
+        // Keep sub-threshold jitter out of OrbitControls' document listener.
+        if (camera.menu && Math.hypot(e.clientX - camera.x, e.clientY - camera.y) < CLICK_THRESHOLD) return e.stopPropagation();
+        camera.moved = true;
+        if (camera.orbit) this.actions.rotate();
+      }
+      return;
+    }
     const drag = this.drag;
     if (!drag) {
       if (!e.buttons && this.tool === 'select') {
         if (this.overlay.arrowsVisible) this.setRay(e, false);
         this.canvas.style.cursor = this.overlay.hit(this.ray) ? 'ns-resize' : 'default';
       }
-      if (e.buttons === 4 || (e.buttons === 1 && this.tool === 'orbit')) this.actions.rotate();
       return;
     }
     if (drag.pointer !== e.pointerId || this.tool !== 'select' || this.presenting) return;
@@ -277,17 +312,40 @@ export class Viewport {
     this.render();
   }
   private up = (e: PointerEvent) => {
+    const camera = this.cameraDrag;
+    if (camera && e.pointerId === camera.pointer) {
+      this.cameraDrag = undefined;
+      if (camera.menu && !camera.moved && Math.hypot(e.clientX - camera.x, e.clientY - camera.y) < CLICK_THRESHOLD) {
+        this.setRay(e);
+        this.actions.menu(this.pick(), e.clientX, e.clientY);
+      }
+      return;
+    }
     const drag = this.drag;
-    if (!drag || e.pointerId !== drag.pointer || e.button !== 0) return;
+    if (!drag || e.pointerId !== drag.pointer) return;
     this.finishDrag();
+    const previous = this.clicked;
+    this.clicked = '';
     if (drag.marquee) {
-      this.actions.select(this.overlay.enclosed(this.doc.shapes, drag.start, new T.Vector2(e.clientX, e.clientY)));
+      const ids = this.overlay.enclosed(this.doc.shapes, drag.start, new T.Vector2(e.clientX, e.clientY));
+      if (drag.toggle) for (const id of this.selected) ids.add(id);
+      this.actions.select(ids);
     } else if (drag.delta) {
       if (drag.delta.some(Boolean)) this.actions.move(drag.ids, drag.delta);
       else this.draw(this.doc, this.selected);
+    } else if (!drag.axis && drag.toggle) {
+      const ids = new Set(this.selected);
+      if (drag.id && !ids.delete(drag.id)) ids.add(drag.id);
+      this.actions.select(ids);
     } else if (!drag.axis) {
-      if (drag.node && this.tool === 'select') this.clicked = drag.id;
       this.actions.choose(drag.id);
+      if (drag.node && this.tool === 'select') {
+        // Browsers only dispatch dblclick for the physical left button.
+        if (e.button !== 0 && previous === drag.id && e.timeStamp - this.clickTime < 450)
+          this.actions.editContent(drag.id);
+        else this.clicked = drag.id;
+        this.clickTime = e.timeStamp;
+      }
     }
   };
   private finishDrag() {
@@ -298,9 +356,16 @@ export class Viewport {
     this.overlay.finish();
   }
   private cancelPointer = (e: PointerEvent) => {
+    if (e.pointerId === this.cameraDrag?.pointer) this.cameraDrag = undefined;
     if (e.pointerId === this.drag?.pointer) this.cancelGesture();
   };
   cancelGesture = () => {
+    if (this.cameraDrag) {
+      // OrbitControls owns pointer capture until release. Ignore the remaining motion.
+      this.cameraDrag.menu = false;
+      this.cameraDrag.cancelled = true;
+      return true;
+    }
     if (!this.drag) return this.handles.cancel();
     this.finishDrag();
     this.draw(this.doc, this.selected);
@@ -310,7 +375,6 @@ export class Viewport {
     this.cancelGesture();
     this.tool = tool;
     this.presenting = presenting;
-    this.controls.mouseButtons.LEFT = tool === 'pan' ? T.MOUSE.PAN : tool === 'orbit' ? T.MOUSE.ROTATE : null;
     this.finishDrag();
   }
   draw(doc: Diagram, selection: Set<string>) {
@@ -332,7 +396,8 @@ export class Viewport {
     this.render();
   }
   fit(key?: string) {
-    fit(this.camera, this.controls.target, this.content, key ? angles[key] : undefined);
+    const focus = key === 'focus' && this.selected.size ? this.selected : undefined;
+    fit(this.camera, this.controls.target, this.content, key ? angles[key] : undefined, focus);
     this.initialZoom = this.camera.zoom;
     this.controls.update();
     this.syncCamera();

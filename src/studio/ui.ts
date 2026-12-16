@@ -6,6 +6,7 @@ import type { Diagram, Link, Shape } from './diagram';
 import { catalog, createShape, linkTypes, palette } from './catalog';
 import { templates } from './templates';
 import { previews } from './scene';
+import { shortcut } from './mouse';
 import art from './blueprint.svg';
 
 export function button(id: string, title: string, glyph: Icon, cls = '', iconOnly = false) {
@@ -34,7 +35,8 @@ const menus: Record<string, Entry[]> = {
     ['link', '连接图形', 'Link2', 'C'],
   ],
   视图: [
-    ['fit', '适应窗口', 'Scan', 'F'],
+    ['focus', '聚焦选区', 'Scan', 'F'],
+    ['fit', '适应窗口', 'Scan'],
     ['iso', '等轴测', 'Box'],
     ['top', '俯视', 'SquareDashed'],
     ['front', '正视', 'PanelLeft'],
@@ -44,13 +46,25 @@ const menus: Record<string, Entry[]> = {
     ['present', '展示模式', 'Presentation', 'F5'],
   ],
   工具: [
+    ['mouse', '鼠标设置…', 'MousePointer2'],
     ['import', '导入 Git 项目…', 'GitBranch'],
     ['project', '项目分析与演化城市', 'History'],
   ],
   帮助: [['help', '操作指南', 'CircleHelp', '?']],
 };
+const commands = new Map<string, Entry>(Object.values(menus).flat().map(entry => [entry[0], entry]));
+commands.set('edit', ['edit', '编辑内容…', 'Settings2']);
+commands.set('exit', ['exit', '退出展示', 'ArrowLeft', 'Esc']);
+
+export function contextItems(groups: string[][]) {
+  return groups.map(group => group.map(key => {
+    const [id, label, glyph, hint] = commands.get(key)!;
+    return `<button role="menuitem" data-action="${id}">${icon(glyph)}${label}<kbd>${hint ?? ''}</kbd></button>`;
+  }).join('')).join('<hr>');
+}
+
 function header(editing: boolean) {
-  const available = ['new', 'open', 'import', 'project', 'help'];
+  const available = ['new', 'open', 'import', 'project', 'help', 'mouse'];
   const menu = Object.entries(menus).map(([title, items]) => {
     const buttons = items.map(([id, label, glyph, shortcut]) => {
       const disabled = editing || available.includes(id) ? '' : 'disabled';
@@ -115,6 +129,7 @@ function library() {
 export function workspace() {
   const small = (id: string, label: string, glyph: Icon) => button(id, label, glyph, '', true);
   return `${header(true)}
+    <div id="canvas-menu" class="dropdown" role="menu" aria-label="画布快捷菜单" popover="manual"></div>
     <div class="tools">
       ${small('new','新建图表','FilePlus2')}${small('open','打开文件','FolderOpen')}${small('save','保存图表','Save')}<i></i>
       ${small('undo','撤销','Undo2')}${small('redo','重做','Redo2')}<i></i>
@@ -154,8 +169,9 @@ function canvasInspector(doc: Diagram) {
     <section><h4>背景颜色</h4>${swatches(doc.view.background,'background')}</section>
     <section><h4>辅助设置</h4>${toggles.join('')}</section>
     <section class="tips"><h4>画布操作</h4>
-      <p>框选图形 <kbd>左键拖动</kbd></p><p>旋转视角 <kbd>中键拖动</kbd></p><p>平移视角 <kbd>右键拖动</kbd></p>
-      <p>调整高度 <kbd>拖动箭头</kbd></p><p>适应窗口 <kbd>F</kbd></p>
+      <p>框选图形 <kbd>${shortcut('primary')}拖动</kbd></p><p>快捷菜单 <kbd>${shortcut('menu')}单击</kbd></p>
+      <p>旋转视角 <kbd>${shortcut('orbit')}拖动</kbd></p><p>平移视角 <kbd>${shortcut('pan')}拖动</kbd></p>
+      <p>调整高度 <kbd>拖动箭头</kbd></p><p>聚焦选区 / 全图 <kbd>F</kbd></p>
     </section>
     ${doc.data.project ? '<section>'+button('project','项目分析与演化城市','GitBranch')+'</section>' : ''}`;
 }
