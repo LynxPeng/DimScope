@@ -1,7 +1,7 @@
 import { getConfig } from '../shared/api';
 import { byId as $, escapeHTML as esc } from '../shared/dom';
 import './studio.css';
-import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes } from './diagram';
+import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes, moveShapes } from './diagram';
 import type { Diagram, Vec } from './diagram';
 import { catalog, createShape, linkTypes } from './catalog';
 import { templates } from './templates';
@@ -19,8 +19,8 @@ toast.className = 'toast';
 toast.role = 'status';
 document.body.append(modal, toast);
 let editor: Editor | undefined, viewport: Viewport | undefined;
-let selected = '',
-  docId = '',
+let selected = new Set<string>();
+let docId = '',
   tool: Tool = 'select',
   timer = 0;
 let saved: Promise<boolean> = Promise.resolve(true);
@@ -80,42 +80,45 @@ function assignTool(next: Tool) {
     button.setAttribute('aria-pressed', String(button.dataset.action === next));
   }
 }
+function canvasHint(empty: boolean, resizable: boolean) {
+  if (tool === 'orbit') return '拖动旋转视角 · 右键平移 · 滚轮缩放';
+  if (tool === 'pan') return '拖动平移视角 · 中键旋转 · 滚轮缩放';
+  if (tool === 'link') return selected.size ? '点击目标图形完成连接 · Esc 取消' : '点击起点图形';
+  if (empty) return '从左侧拖入图形，或通过“文件”导入项目';
+  if (selected.size > 1) return '拖动任一选中图形整体移动 · 斜视时拖动箭头升降 · Esc 取消';
+  if (resizable) return '双击编辑 · 拖角或拖边调整尺寸 · 中键旋转后可拖动箭头升降';
+  return '左键框选 · 拖动箭头升降 · 中键旋转 · 右键平移';
+}
+
 function refresh(keepFields = false) {
   if (!editor || !viewport) return;
   const { doc, presenting } = editor;
   const all = [...doc.shapes, ...doc.links];
-  const current = all.find((o) => o.id === selected);
-  if (!current) selected = '';
+  const items = all.filter(o => selected.has(o.id));
+  if (items.length !== selected.size) selected = new Set(items.map(o => o.id));
+  const current = items.length === 1 ? items[0] : undefined;
   document.title = doc.title + ' · DimScope';
   $<HTMLInputElement>('title').value = doc.title;
   $('stats').textContent = doc.shapes.length + ' 个图形　' + doc.links.length + ' 条连线';
-  $('hint').textContent =
-    tool === 'link'
-      ? selected
-        ? '点击目标图形完成连接 · Esc 取消'
-        : '点击起点图形'
-      : current && 'size' in current && catalog.get(current.kind)?.resizePlane && tool === 'select'
-        ? '双击编辑内容 · 拖角等比调整框大小 · 拖边调整宽度或纵深 · 字号不变'
-        : doc.shapes.length
-          ? '拖动图形移动 · Shift + 拖动调整高度 · 滚轮缩放'
-          : '从左侧拖入图形，或通过“文件”导入项目';
+  const resizable = current && 'size' in current && catalog.get(current.kind)?.resizePlane;
+  $('hint').textContent = canvasHint(!doc.shapes.length, !!resizable);
   $('objects').innerHTML = all.map(n =>
-    `<button data-action="pick:${esc(n.id)}" aria-pressed="${n.id===selected}">
+    `<button data-action="pick:${esc(n.id)}" aria-pressed="${selected.has(n.id)}">
       ${icon('from' in n ? 'Link2' : 'Box',15)}<span>${esc(n.name || linkTypes.get(n.kind)?.title || n.kind)}</span></button>`
   ).join('') || '<p>暂无对象</p>';
-  if (!keepFields) $('inspector').innerHTML = inspector(doc, current);
+  if (!keepFields) $('inspector').innerHTML = inspector(doc, current, selected.size);
   for (const [command, disabled] of Object.entries({
     undo: !editor.canUndo,
     redo: !editor.canRedo,
     recall: !doc.camera,
-    delete: !current,
+    delete: !selected.size,
     copy: !current || 'from' in current,
   })) {
     root
       .querySelectorAll<HTMLButtonElement>('[data-action="' + command + '"]')
       .forEach((b) => (b.disabled = disabled));
   }
-  viewport.draw(doc, presenting ? '' : selected);
+  viewport.draw(doc, presenting ? new Set() : selected);
 }
 function edit(change: (doc: Diagram) => void, keepFields = false) {
   if (!editor || editor.presenting) return;
@@ -127,16 +130,16 @@ function choose(id: string) {
   if (!editor || editor.presenting) return;
   if (tool === 'link' && id) {
     if (!editor.doc.shapes.some((n) => n.id === id)) return;
-    if (selected && selected !== id) {
-      const from = selected;
+    const [from] = selected;
+    if (from && from !== id) {
       assignTool('select');
       edit((doc) => {
-        selected = connect(doc, from, id).id;
+        selected = new Set([connect(doc, from, id).id]);
       });
       return;
     }
   }
-  selected = id;
+  selected = new Set([id]);
   refresh();
 }
 function insert(key: string, point?: Vec) {
@@ -153,7 +156,7 @@ function insert(key: string, point?: Vec) {
   }
   const shape = createShape(key, at);
   assignTool('select');
-  selected = shape.id;
+  selected = new Set([shape.id]);
   edit((doc) => doc.shapes.push(shape));
   if (!point) viewport!.fit();
 }
@@ -161,19 +164,27 @@ async function open(doc: Diagram, id: string = uid()) {
   if (!(await safeToLeave())) return;
   ++generation;
   viewport?.dispose();
-  selected = '';
+  selected = new Set();
   docId = id;
   root.innerHTML = workspace();
   editor = new Editor(doc);
   try {
     viewport = new Viewport($('stage'), {
       choose,
+      select(ids) {
+        selected = ids;
+        refresh();
+      },
+      move(ids, delta) {
+        selected = ids;
+        edit(doc => moveShapes(doc, ids, delta));
+      },
       insert,
       zoom: (n) => ($('zoom').textContent = n + '%'),
       rotate: () => ($<HTMLSelectElement>('angle').value = 'free'),
       editContent,
       transform: ({ id, position, size }) => {
-        selected = id;
+        selected = new Set([id]);
         edit((d) => {
           const n = d.shapes.find((n) => n.id === id)!;
           n.position = position;
@@ -355,7 +366,7 @@ async function action(id: string) {
     case 'help':
       return dialog(
         '操作指南',
-        '<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>拖动空白处旋转，右键平移，滚轮缩放，Shift + 拖动图形调整高度。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
+        '<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>左键拖动空白处，选中中心落在框内的图形。拖动选中图形可整体移动，拖动上下箭头或按 Shift 拖动可调整高度。完全俯视时只能在平面内移动。按 Esc 取消拖动。</p><p>按住中键旋转，右键平移，滚轮缩放。按 F 适应窗口。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>',
       );
   }
   if (!editor || !viewport) return;
@@ -373,7 +384,7 @@ async function action(id: string) {
     case 'exit':
       if (current.presenting) present(false);
       else {
-        selected = '';
+        selected = new Set();
         assignTool('select');
         refresh();
       }
@@ -388,7 +399,7 @@ async function action(id: string) {
     case 'orbit':
     case 'pan':
     case 'link':
-      if (command === 'link') selected = '';
+      if (command === 'link') selected = new Set();
       assignTool(command);
       refresh();
       break;
@@ -399,14 +410,16 @@ async function action(id: string) {
       insert(key);
       break;
     case 'delete':
-      if (selected) edit((d) => remove(d, selected));
+      if (selected.size) edit((d) => remove(d, selected));
       break;
     case 'copy': {
-      const node = doc.shapes.find((n) => n.id === selected);
+      if (selected.size !== 1) break;
+      const node = doc.shapes.find(n => selected.has(n.id));
       if (node)
         edit((d) => {
           const copy = structuredClone(node);
-          selected = copy.id = uid();
+          copy.id = uid();
+          selected = new Set([copy.id]);
           copy.position[0] += copy.size[0] + 0.6;
           copy.name += ' 副本';
           d.shapes.push(copy);
@@ -416,7 +429,7 @@ async function action(id: string) {
     }
     case 'color':
       edit((d) => {
-        [...d.shapes, ...d.links].find((o) => o.id === selected)!.color = key;
+        [...d.shapes, ...d.links].find((o) => selected.has(o.id))!.color = key;
       });
       break;
     case 'background':
@@ -485,7 +498,7 @@ root.addEventListener('change', (e) => {
   if (!input.dataset.field) return;
   const [key, index] = input.dataset.field.split(':');
   edit((doc) => {
-    const obj = [...doc.shapes, ...doc.links].find((o) => o.id === selected);
+    const obj = [...doc.shapes, ...doc.links].find((o) => selected.has(o.id));
     if (!obj) {
       if (key === 'grid' || key === 'labels' || key === 'snap') doc.view[key] = input.checked;
       if (key === 'background') doc.view.background = value;
@@ -505,7 +518,7 @@ root.addEventListener('change', (e) => {
 });
 window.addEventListener('keydown', (e) => {
   if (modal.open || e.altKey) return;
-  if (e.key === 'Escape' && viewport?.cancelResize()) {
+  if (e.key === 'Escape' && viewport?.cancelGesture()) {
     e.preventDefault();
     return;
   }

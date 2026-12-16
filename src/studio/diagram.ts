@@ -65,12 +65,26 @@ export function connect(doc: Diagram, from: string, to: string, kind = 'arrow', 
   doc.links.push(edge);
   return edge;
 }
-export function remove(doc: Diagram, id: string) {
-  doc.shapes = doc.shapes.filter((n) => n.id !== id);
-  doc.links = doc.links.filter((e) => ![e.id, e.from, e.to].includes(id));
+export function remove(doc: Diagram, selection: string | ReadonlySet<string>) {
+  const selected = typeof selection === 'string' ? new Set([selection]) : selection;
+  doc.shapes = doc.shapes.filter(n => !selected.has(n.id));
+  doc.links = doc.links.filter(e => !selected.has(e.id) && !selected.has(e.from) && !selected.has(e.to));
   const ids = new Set([...doc.shapes, ...doc.links].map((n) => n.id));
   doc.events = doc.events.filter((e) => ids.has(e.target));
 }
+export function translate([x, y, z]: Vec, [dx, dy, dz]: Vec): Vec {
+  return [x + dx, y + dy, z + dz];
+}
+
+export function moveShapes(doc: Diagram, ids: ReadonlySet<string>, delta: Vec) {
+  for (const node of doc.shapes) if (ids.has(node.id)) node.position = translate(node.position, delta);
+  for (const link of doc.links) {
+    const from = ids.has(link.from), to = ids.has(link.to);
+    if (from && to && link.route) link.route = link.route.map(p => translate(p, delta));
+    else if (from || to) delete link.route;
+  }
+}
+
 export function resetRoutes(doc: Diagram, id: string) {
   for (const link of doc.links) if (link.from === id || link.to === id) delete link.route;
 }

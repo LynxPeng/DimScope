@@ -154,8 +154,8 @@ function canvasInspector(doc: Diagram) {
     <section><h4>背景颜色</h4>${swatches(doc.view.background,'background')}</section>
     <section><h4>辅助设置</h4>${toggles.join('')}</section>
     <section class="tips"><h4>画布操作</h4>
-      <p>旋转视角 <kbd>左键拖动</kbd></p><p>平移视角 <kbd>右键拖动</kbd></p>
-      <p>调整高度 <kbd>Shift + 拖动</kbd></p><p>适应窗口 <kbd>F</kbd></p>
+      <p>框选图形 <kbd>左键拖动</kbd></p><p>旋转视角 <kbd>中键拖动</kbd></p><p>平移视角 <kbd>右键拖动</kbd></p>
+      <p>调整高度 <kbd>拖动箭头</kbd></p><p>适应窗口 <kbd>F</kbd></p>
     </section>
     ${doc.data.project ? '<section>'+button('project','项目分析与演化城市','GitBranch')+'</section>' : ''}`;
 }
@@ -175,7 +175,12 @@ function coordinates(shape: Shape, key: 'position'|'size', labels: string[]) {
   return `<div class="coords">${inputs.join('')}</div>`;
 }
 
-export function inspector(doc: Diagram, obj?: Shape | Link) {
+export function inspector(doc: Diagram, obj?: Shape | Link, count = 0) {
+  if (count > 1) return `<h3>${icon('Layers')}已选中 ${count} 个图形</h3>
+    <section class="tips"><h4>多选操作</h4>
+      <p>整体移动 <kbd>拖动选中图形</kbd></p><p>调整高度 <kbd>拖动箭头</kbd></p>
+      <p>删除选中图形 <kbd>Delete</kbd></p><p>取消选择 <kbd>Esc</kbd></p>
+    </section>`;
   if (!obj) return canvasInspector(doc);
   const common = `<section><label>名称<input data-field="name" value="${esc(obj.name)}"></label>
     <h4>颜色</h4>${swatches(obj.color,'color')}</section>`;

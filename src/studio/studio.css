@@ -420,6 +420,24 @@ aside details:not([open]) svg {
   touch-action: none;
   outline: 0;
 }
+.marquee {
+  position: absolute;
+  border: 1px solid var(--blue);
+  background: #2465dd1c;
+  pointer-events: none;
+  z-index: 3;
+}
+.height-readout {
+  pointer-events: none;
+  position: absolute;
+  transform: translateY(-50%);
+  padding: 4px 9px;
+  border-radius: 5px;
+  background: #006c60;
+  color: white;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .resize-layer {
   position: absolute;
   inset: 0;

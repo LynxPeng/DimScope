@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, makeShape, connect, remove, parseDiagram, Editor } from '../src/studio/diagram.ts';
+import { blank, makeShape, connect, remove, moveShapes, parseDiagram, Editor } from '../src/studio/diagram.ts';
 
 function example() {
   const d = blank('并行计算');
@@ -48,4 +48,22 @@ test('reject malformed positions, stale endpoints, duplicate IDs and unsupported
     change(doc);
     assert.throws(() => parseDiagram(JSON.stringify(doc)));
   }
+});
+
+test('moving a selection preserves internal routes and reroutes only external links', () => {
+  const doc = example();
+  const [a, b] = doc.shapes;
+  const c = makeShape('box', 'c', [9, 0, 0], [1, 1, 1], '#2364ff');
+  doc.shapes.push(c);
+  const external = connect(doc, b.id, c.id);
+  doc.links[0].route = [[0, 0, 1], [1, 2, 3]];
+  external.route = [[0, 0, 1], [9, 0, 1]];
+  const ids = new Set([a.id, b.id]);
+  moveShapes(doc, ids, [2, -1, 3]);
+  assert.deepEqual(doc.links[0].route, [[2, -1, 4], [3, 1, 6]]);
+  assert.equal(external.route, undefined);
+  assert.deepEqual(c.position, [9, 0, 0]);
+  remove(doc, ids);
+  assert.deepEqual(doc.shapes, [c]);
+  assert.equal(doc.links.length + doc.events.length, 0);
 });
