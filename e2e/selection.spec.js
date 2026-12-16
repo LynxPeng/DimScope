@@ -31,7 +31,8 @@ async function arrows(page) {
       let left = c.width, right = 0;
       for (let x = 0; x < c.width; x++) {
         const i = 4 * (y * c.width + x);
-        if (pixels[i+1] > pixels[i] + 45 && pixels[i+1] > pixels[i+2] + 15) {
+        // The translucent tip crosses the blue UML rim where green only slightly exceeds blue.
+        if (pixels[i+1] > pixels[i] + 45 && pixels[i+1] > pixels[i+2]) {
           left = Math.min(x, left);
           right = x;
         }

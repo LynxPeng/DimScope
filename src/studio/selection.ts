@@ -3,9 +3,9 @@ import type { Shape } from './diagram';
 import { catalog } from './catalog';
 
 // Like nodes, the arrows and their grab radius use diagram units.
-const LENGTH = 0.72, HEAD_RADIUS = 0.08, GAP = 0.15;
+const LENGTH = 1.08, HEAD_RADIUS = 0.12, GAP = 0.15;
 function arrow() {
-  const profile = [[0, 0], [0.025, 0], [0.025, 0.52], [HEAD_RADIUS, 0.52], [HEAD_RADIUS, 0.525], [0, LENGTH]];
+  const profile = [[0, 0], [0.0375, 0], [0.0375, 0.78], [HEAD_RADIUS, 0.78], [HEAD_RADIUS, 0.7875], [0, LENGTH]];
   const geometry = new T.LatheGeometry(profile.map(([r, y]) => new T.Vector2(r, y)), 48);
   const material = new T.MeshPhongMaterial({
     color: 0x0dc788, specular: 0x8afad5, shininess: 28,
