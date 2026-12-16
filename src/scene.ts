@@ -35,6 +35,7 @@ export class ClassScene {
   private graph?: Graph;
   private layout?: PlaneLayout;
   private frame = 0;
+  private dirty = true;
   private observer: ResizeObserver;
   private viewportVisible = false;
   private pendingFit?: { front: boolean };
@@ -81,10 +82,12 @@ export class ClassScene {
     this.controls.maxDistance = 180;
     this.controls.maxPolarAngle = Math.PI * .9;
     this.controls.addEventListener('start',()=>{this.navigating=true;this.setHoveredLayer(null);});
-    this.controls.addEventListener('end',()=>{this.navigating=false;this.hoverDirty=true;});
-    this.controls.addEventListener('change',()=>{this.hoverDirty=true;});
+    this.controls.addEventListener('end',()=>{this.navigating=false;this.requestHover();});
+    this.controls.addEventListener('change',()=>{this.hoverDirty=true;this.invalidate();});
     this.scene.add(this.content);
-    installPanelText(this.scene);
+    installPanelText(this.scene, this.invalidate);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.invalidate);
+    document.addEventListener('visibilitychange', this.invalidate);
     this.observer = new ResizeObserver(() => {
       this.leaveHover();
       const {width, height} = this.host.getBoundingClientRect();
@@ -94,13 +97,14 @@ export class ClassScene {
       this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
       if (this.pendingFit) this.fit(this.pendingFit.front);
+      this.invalidate();
     });
     this.observer.observe(this.host);
     this.renderer.domElement.addEventListener('pointermove',e=>{
       if(this.down?.pointer===e.pointerId&&Math.hypot(e.clientX-this.down.x,e.clientY-this.down.y)>5)this.down=null;
       if(e.pointerType==='touch'){this.leaveHover();return;}
       this.hoverPointer=this.canvasPointer(e);
-      this.hoverDirty=true;
+      this.requestHover();
     });
     this.renderer.domElement.addEventListener('pointerleave',this.leaveHover);
     this.renderer.domElement.addEventListener('pointercancel',()=>{
@@ -144,12 +148,14 @@ export class ClassScene {
       this.primaryClicks=0;this.down=null;this.leaveHover();this.controls.enabled=!locked;
       this.host.dataset.dragging=String(locked);
     },(id,p)=>{
+      this.invalidate();
       if(this.movingPackage){this.previewPackage(this.movingPackage,p);return;}
       const point={...this.layout!.positions.get(id)!,...p},card=this.cards.get(id)!;
       card.position.set(p.x,card.position.y,p.z);
       const at=(key:string)=>key===id?point:this.layout!.positions.get(key)!;
       for(const edge of this.incident)this.edgeGeometry(edge,manualRoute(at(edge.source),at(edge.target)));
     },(id,p,cancelled)=>{
+      this.invalidate();
       const block=this.movingPackage;
       if(block){
         if(p)this.previewPackage(block,block);
@@ -162,7 +168,6 @@ export class ClassScene {
       if(p)onMove(id,p);
       this.onSelect(id);
     });
-    this.animate();
   }
 
   private pickCardOrPackage(ray: THREE.Raycaster) {
@@ -203,24 +208,50 @@ export class ClassScene {
     }
   }
   highlightPackage(id:string){
+    this.invalidate();
     for(const board of this.boardObjects.values())for(const obj of board.children){
       if(obj instanceof THREE.LineLoop&&obj.userData.packageId!==undefined)
         obj.material.color.set(obj.userData.packageId===id?'#fa790d':obj.userData.normalColor);
     }
   }
 
-  private animate = () => {
-    this.frame = requestAnimationFrame(this.animate);
+  private requestFrame() {
+    if (!this.frame && this.viewportVisible && !document.hidden)
+      this.frame = requestAnimationFrame(this.animate);
+  }
+
+  private requestHover() {
+    this.hoverDirty = true;
+    this.requestFrame();
+  }
+
+  private invalidate = () => {
+    this.dirty = true;
+    this.requestFrame();
+  };
+
+  private animate = (now: number) => {
+    this.frame = 0;
     if (document.hidden || !this.viewportVisible) return;
+    // Damping emits change until the camera settles. Moving over the same
+    // layer only requires a pick, not a redraw.
     this.controls.update();
-    if(this.hoverDirty&&!this.navigating){this.hoverDirty=false;this.updateHover();}
-    this.opacityTransitions.update(performance.now());
-    this.renderer.render(this.scene, this.camera);
-    this.frames++;
-    const now = performance.now();
-    if (now - this.fpsStart > 1000) {
-      this.onMetrics(Math.round(this.frames * 1000 / (now - this.fpsStart)), this.renderer.info.render.calls);
-      this.frames = 0; this.fpsStart = now;
+    if (this.hoverDirty && !this.navigating) {
+      this.hoverDirty = false;
+      this.updateHover();
+    }
+    if (!this.dirty && !this.frames) return;
+    if (this.dirty) {
+      this.dirty = false;
+      if (this.opacityTransitions.update(performance.now())) this.invalidate();
+      this.renderer.render(this.scene, this.camera);
+      if (!this.frames) this.fpsStart = now;
+      this.frames++;
+    }
+    if (!this.frame || now - this.fpsStart >= 1000) {
+      const fps = this.frame ? Math.round((this.frames - 1) * 1000 / (now - this.fpsStart)) : 0;
+      this.onMetrics(fps, this.renderer.info.render.calls);
+      this.frames = 0;
     }
   };
 
@@ -242,9 +273,9 @@ export class ClassScene {
     for (const [id, p] of layout.positions) this.positions.set(id, new THREE.Vector3(p.x, p.y + (this.horizontal ? 0 : CARD_DEPTH / 2), p.z));
     if (!this.boards.some(b => this.includesLayer(b.layer))) this.activeRange = null;
     this.updateRangeAttribute();
-    const modules = [...new Set(graph.nodes.map(n => n.module))].sort();
+    const modules = new Map([...new Set(graph.nodes.map(n => n.module))].sort().map((name, i) => [name, COLORS[i % COLORS.length]]));
     for (const node of graph.nodes) {
-      const card = this.card(node, COLORS[modules.indexOf(node.module) % COLORS.length]);
+      const card = this.card(node, modules.get(node.module)!);
       card.position.copy(this.positions.get(node.id)!);
       card.scale.set(CARD_WIDTH, CARD_DEPTH, 1);
       card.userData = {id: node.id,layer:node.layer};
@@ -276,10 +307,31 @@ export class ClassScene {
     const head=[tail.clone().addScaledVector(side,.24),end,tail.clone().addScaledVector(side,-.24)];
     if(edge.kind!=='references')head.push(head[0]);
     const [line,arrow]=edge.object.children as THREE.Line[];
-    line.geometry.dispose();arrow.geometry.dispose();
-    line.geometry=new THREE.BufferGeometry().setFromPoints([...points.slice(0,-1),end.clone().addScaledVector(dir,-.45)]);
-    arrow.geometry=new THREE.BufferGeometry().setFromPoints(head);
-    line.computeLineDistances();
+    points[points.length - 1] = end.clone().addScaledVector(dir, -.45);
+    this.updateLine(line, points);
+    this.updateLine(arrow, head);
+  }
+
+  private updateLine(line: THREE.Line, points: THREE.Vector3[]) {
+    const count = line.geometry.getAttribute('position')?.count;
+    if (count && count !== points.length) {
+      line.geometry.dispose();
+      line.geometry = new THREE.BufferGeometry();
+    }
+    const geometry = line.geometry.setFromPoints(points);
+    geometry.boundingSphere = null;
+    if (!(line.material instanceof THREE.LineDashedMaterial)) return;
+    const distances = geometry.getAttribute('lineDistance');
+    if (!distances) {
+      line.computeLineDistances();
+      return;
+    }
+    let length = 0;
+    for (let i = 1; i < points.length; i++) {
+      length += points[i].distanceTo(points[i - 1]);
+      distances.setX(i, length);
+    }
+    distances.needsUpdate = true;
   }
   setEditing(value:boolean){
     this.drag.cancel();this.drag.enabled=value;
@@ -396,7 +448,7 @@ export class ClassScene {
     return new THREE.Vector2((event.clientX-box.left)/box.width*2-1,-(event.clientY-box.top)/box.height*2+1);
   }
   private rayAt(pointer:THREE.Vector2){
-    if(!this.drag?.active)this.scene.updateMatrixWorld(true);
+    if(this.dirty && !this.drag?.active)this.scene.updateMatrixWorld();
     this.camera.updateMatrixWorld();
     this.pickRay.setFromCamera(pointer,this.camera);
     return this.pickRay;
@@ -514,6 +566,7 @@ export class ClassScene {
     this.host.dataset.visibleNodes=String([...this.cards.values()].filter(s=>s.userData.filteredVisible).length);
     this.host.dataset.visibleEdges=String(this.edgeObjects.filter(e=>e.object.userData.filteredVisible).length);
     this.hoverDirty=true;
+    this.invalidate();
   }
   focus(id: string) {
     const pos = this.positions.get(id); if (!pos) return;
@@ -554,6 +607,9 @@ export class ClassScene {
     this.controls.target.copy(center); this.camera.position.copy(center).addScaledVector(direction, distance); this.controls.update();
   }
   dispose() {
+    this.viewportVisible = false;
+    document.removeEventListener('visibilitychange', this.invalidate);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.invalidate);
     this.drag.dispose();window.removeEventListener('blur',this.leaveHover);this.hoverLabel.remove();
     cancelAnimationFrame(this.frame); this.observer.disconnect(); this.controls.dispose(); this.clear(); this.renderer.dispose(); this.renderer.domElement.remove();
   }

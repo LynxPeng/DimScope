@@ -115,3 +115,25 @@ test('explicit project import creates editable UML and analysis has a way home',
   await page.locator('a.brand').click();
   await expect(page.locator('.welcome')).toBeVisible();
 });
+
+test('a burst of zoom commands draws once with the final zoom level', async ({page}) => {
+  await page.locator('.actions [data-action=new]').click();
+  const before = await page.locator('#zoom').innerText();
+  const renders = await page.locator('#stage canvas').evaluate(async canvas => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    const gl = canvas.getContext('webgl2');
+    const clear = gl.clear;
+    let count = 0;
+    gl.clear = function(mask) {
+      count++;
+      return clear.call(this, mask);
+    };
+    for (let i = 0; i < 12; i++) document.querySelector('[data-action=in]').click();
+    await frame();
+    gl.clear = clear;
+    return count;
+  });
+  expect(renders).toBe(1);
+  await expect(page.locator('#zoom')).not.toHaveText(before);
+});

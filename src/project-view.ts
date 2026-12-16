@@ -527,7 +527,7 @@ function updateFilter() {
 
 async function start() {
   try {
-    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps} FPS · ${calls} 绘制`;},savePlacement,inspectPackage);
+    scene = new ClassScene($('viewport'), inspect, doubleClickLayer, (fps, calls) => {$('metrics').textContent = `${fps ? fps + ' FPS' : '静止'} · ${calls} 绘制`;},savePlacement,inspectPackage);
     layerRange = new LayerRange($('layer-range'),chooseRange);
     history = new HistoryPanel($('commit-history'), commit => void openRevision(commit),
       (id, offset, refresh) => request<HistoryPage>(`/api/history?repo=${id}&offset=${offset}${refresh ? '&refresh=1' : ''}`));

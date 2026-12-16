@@ -127,3 +127,29 @@ test('city controls reflect scene parameters and clear the comparison frame', as
   await expect(page.locator('#cv-ref-info')).toContainText('未设置');
   expect(errors).toEqual([]);
 });
+
+test('city export renders the current frame when bloom is disabled', async ({page}) => {
+  await page.locator('#city-toggle').click();
+  await expect(page.locator('#cv-loader')).toHaveCSS('pointer-events', 'none');
+  await page.locator('#cv-bloom').fill('0');
+  await page.locator('#cv-edges').selectOption('all');
+  await page.locator('#cv-jump-end').click();
+  const download = page.waitForEvent('download');
+  await page.locator('#cv-export').click();
+  const png = await download;
+  expect(png.suggestedFilename()).toMatch(/^evocity-.*\.png$/);
+  const bytes = await (await png.createReadStream()).toArray();
+  const image = Buffer.concat(bytes);
+  expect(image.subarray(1,4).toString()).toBe('PNG');
+  const size = await page.locator('#cv-scene').evaluate(canvas => [canvas.width, canvas.height]);
+  expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual(size);
+  const colors = await page.evaluate(async base64 => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + base64;
+    await img.decode();
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.drawImage(img, 0, 0, 64, 64);
+    return new Set(new Uint32Array(ctx.getImageData(0, 0, 64, 64).data.buffer)).size;
+  }, image.toString('base64'));
+  expect(colors).toBeGreaterThan(32);
+});

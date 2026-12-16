@@ -19,14 +19,13 @@ type Actions = {
 export class Viewport {
   private renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   private world = scene();
-  private textFrame = 0;
-  private withOutlines = installPanelText(this.world, () => {
-    if (!this.textFrame)
-      this.textFrame = requestAnimationFrame(() => {
-        this.textFrame = 0;
-        this.render();
-      });
-  });
+  private frame = 0;
+  private pendingPreview?: { node: Shape; next: Shape; action: 'move' | 'resize' };
+  private dragIndex?: ReturnType<Viewport['indexDrag']>;
+  private render = () => {
+    if (!this.frame) this.frame = requestAnimationFrame(this.paint);
+  };
+  private withOutlines = installPanelText(this.world, this.render);
   private camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.01, 1e6);
   private controls: OrbitControls;
   private canvas = this.renderer.domElement;
@@ -71,7 +70,8 @@ export class Viewport {
     this.controls.minZoom = 0.005;
     this.controls.maxZoom = 90;
     this.controls.mouseButtons.RIGHT = T.MOUSE.PAN;
-    this.controls.addEventListener('change', () => this.render());
+    this.controls.addEventListener('change', this.render);
+    this.canvas.addEventListener('webglcontextrestored', this.render);
     const resize = () => {
       const w = host.clientWidth,
         h = host.clientHeight;
@@ -82,7 +82,7 @@ export class Viewport {
       this.camera.right = (10 * w) / h;
       this.camera.left = -this.camera.right;
       this.camera.updateProjectionMatrix();
-      this.render();
+      this.syncCamera();
     };
     this.observer = new ResizeObserver(resize);
     this.observer.observe(host);
@@ -122,12 +122,20 @@ export class Viewport {
       }
     });
   }
-  private render() {
+  private paint = () => {
+    this.frame = 0;
+    const preview = this.pendingPreview;
+    this.pendingPreview = undefined;
+    if (preview) this.applyPreview(preview.node, preview.next, preview.action);
     this.renderer.render(this.world, this.camera);
     this.handles.update();
     this.actions.zoom(Math.round((this.camera.zoom / this.initialZoom) * 100));
-  }
+  };
   private setRay(e: MouseEvent) {
+    if (this.frame) {
+      this.camera.updateMatrixWorld();
+      this.content.updateMatrixWorld();
+    }
     const r = this.canvas.getBoundingClientRect();
     this.ray.setFromCamera(
       new T.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2),
@@ -183,32 +191,43 @@ export class Viewport {
     this.preview(node, { ...node, position: drag.value }, 'move');
   };
   private preview(node: Shape, next: Shape, action: 'move' | 'resize') {
-    const objects = new Map(this.content.children.map((o) => [o.userData.id, o]));
-    const moving = objects.get(node.id)!;
+    this.pendingPreview = { node, next, action };
+    this.render();
+  }
+  private indexDrag(id: string) {
+    return {
+      id,
+      objects: new Map(this.content.children.map(o => [o.userData.id, o])),
+      nodes: new Map(this.doc.shapes.map(n => [n.id, n])),
+      links: this.doc.links.filter(link => link.from === id || link.to === id),
+    };
+  }
+  private applyPreview(node: Shape, next: Shape, action: 'move' | 'resize') {
+    if (this.dragIndex?.id !== node.id) this.dragIndex = this.indexDrag(node.id);
+    const { objects, nodes, links } = this.dragIndex;
+    const replace = (id: string, object: T.Object3D) => {
+      const old = objects.get(id)!;
+      this.content.remove(old);
+      dispose(old);
+      this.content.add(object);
+      objects.set(id, object);
+    };
     if (action === 'resize') {
-      this.content.remove(moving);
-      dispose(moving);
-      this.content.add(resizeObject(next, this.doc.view.labels));
+      replace(node.id, resizeObject(next, this.doc.view.labels));
     } else {
+      const moving = objects.get(node.id)!;
       delete moving.userData.signature;
       moving.position.fromArray(next.position);
     }
-    const nodes = new Map(this.doc.shapes.map((n) => [n.id, n]));
     nodes.set(node.id, next);
-    for (const link of this.doc.links)
-      if (link.from === node.id || link.to === node.id) {
-        const old = objects.get(link.id)!;
-        this.content.remove(old);
-        dispose(old);
-        this.content.add(linkObject({ ...link, route: undefined }, nodes, false));
-      }
+    for (const link of links)
+      replace(link.id, linkObject({ ...link, route: undefined }, nodes, false));
     if (this.selection) {
       this.selection.visible = this.selected === node.id;
       this.selection.box
         .setFromCenterAndSize(new T.Vector3(...next.position), new T.Vector3(...next.size))
         .expandByScalar(catalog.get(node.kind)?.resizePlane ? 0.012 : 0.13);
     }
-    this.render();
   }
   private up = (e: PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -244,6 +263,7 @@ export class Viewport {
     return this.handles.cancel();
   }
   draw(doc: Diagram, selection = '') {
+    this.pendingPreview = this.dragIndex = undefined;
     this.handles.cancel();
     this.selected = selection;
     this.doc = doc;
@@ -275,7 +295,7 @@ export class Viewport {
     fit(this.camera, this.controls.target, this.content, key ? angles[key] : undefined);
     this.initialZoom = this.camera.zoom;
     this.controls.update();
-    this.render();
+    this.syncCamera();
   }
   center() {
     return this.snap(this.controls.target);
@@ -296,24 +316,31 @@ export class Viewport {
     this.camera.zoom = T.MathUtils.clamp(pose.zoom, this.controls.minZoom, this.controls.maxZoom);
     this.camera.updateProjectionMatrix();
     this.controls.update();
-    this.render();
+    this.syncCamera();
   }
   zoom(factor: number) {
     this.camera.zoom = T.MathUtils.clamp(this.camera.zoom * factor, 0.005, 90);
     this.camera.updateProjectionMatrix();
+    this.syncCamera();
+  }
+  // A drag can start immediately after a view change, before the next paint.
+  private syncCamera() {
+    this.camera.updateMatrixWorld();
+    this.handles.update();
     this.render();
   }
   png() {
     if (this.selection) this.selection.visible = false;
-    this.withOutlines(() => this.render());
+    this.withOutlines(() => this.renderer.render(this.world, this.camera));
     const url = this.canvas.toDataURL();
     if (this.selection) this.selection.visible = true;
     this.render();
     return url;
   }
   dispose() {
-    cancelAnimationFrame(this.textFrame);
+    this.canvas.removeEventListener('webglcontextrestored', this.render);
     this.handles.dispose();
+    cancelAnimationFrame(this.frame);
     this.observer.disconnect();
     this.controls.dispose();
     dispose(this.world);

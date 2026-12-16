@@ -8,7 +8,8 @@ export function dispose(root: T.Object3D) {
   const geometries = new Set<T.BufferGeometry>();
   root.traverse(object => {
     if (object instanceof VectorMesh) object.disposeText();
-    if (object instanceof T.Mesh || object instanceof T.Line || object instanceof T.Sprite) {
+    if (object instanceof T.Light) object.shadow?.dispose();
+    if (object instanceof T.Mesh || object instanceof T.Line || object instanceof T.Points || object instanceof T.Sprite) {
       if (!(object instanceof T.Sprite)) geometries.add(object.geometry);
       for (const material of [object.material].flat()) materials.add(material);
     }

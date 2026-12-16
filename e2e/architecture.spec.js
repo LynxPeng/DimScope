@@ -8,6 +8,14 @@ function onLayoutWorker(page, callback) {
 test.afterEach(async({page})=>{await page.unrouteAll({behavior:'wait'});});
 
 test('hover and range changes render intermediate opacity frames in both directions',async({page})=>{
+ // Only this pixel sampler needs readback after presentation. The normal
+ // viewport stops drawing when idle and WebGL discards its last buffer.
+ await page.addInitScript(() => {
+   const getContext = HTMLCanvasElement.prototype.getContext;
+   HTMLCanvasElement.prototype.getContext = function (type, options) {
+     return getContext.call(this, type, type === 'webgl2' ? {...options, preserveDrawingBuffer: true} : options);
+   };
+ });
  await fixture(page);await page.goto('/?workspace=project');await expect(page.locator('#status')).toContainText('已就绪');
  const canvas=page.locator('canvas'),viewport=page.locator('#viewport'),box=await canvas.boundingBox();let point;
  for(const y of [.35,.5,.65,.8]){for(const x of [.5,.35,.65,.2,.8]){
@@ -27,7 +35,6 @@ test('hover and range changes render intermediate opacity frames in both directi
      const start=performance.now();
      const finished=new Promise(resolve=>{
        function capture(){
-         // Capture in RAF, after Three.js draws and before WebGL discards its buffer.
          ctx.drawImage(canvas,0,0,160,120);const pixels=ctx.getImageData(0,0,160,120).data;
          frames.push({time:performance.now()-start,pixels});
          if(performance.now()-start<450)requestAnimationFrame(capture);else resolve(frames);
@@ -627,4 +634,31 @@ test('horizontal planes and narrow controls stay usable',async({page})=>{
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await expect(page.locator('#analyze-architecture')).toBeVisible();
   await page.screenshot({path:'artifacts/architecture-narrow.png',fullPage:true});
+});
+
+test('idle UML stops drawing, wakes on zoom and settles again', async ({page}) => {
+  await page.addInitScript(() => {
+    window.draws = 0;
+    const gl = WebGL2RenderingContext.prototype;
+    const clear = gl.clear;
+    gl.clear = function(mask) {
+      if (this.canvas.parentElement?.id === 'viewport') window.draws++;
+      return clear.call(this, mask);
+    };
+  });
+  await fixture(page);
+  await page.goto('/?workspace=project');
+  await expect(page.locator('#status')).toContainText('已就绪');
+  const draws = () => page.evaluate(() => window.draws);
+  const settled = () => expect.poll(async () => {
+    const start = await draws();
+    await page.waitForTimeout(300);
+    return (await draws()) - start;
+  }).toBe(0);
+  await expect.poll(draws).toBeGreaterThan(0);
+  await settled();
+  const idle = await draws();
+  await page.locator('#viewport canvas').dispatchEvent('wheel', {deltaY: -100, clientX: 600, clientY: 400});
+  await expect.poll(draws).toBeGreaterThan(idle);
+  await settled();
 });

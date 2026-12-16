@@ -35,6 +35,7 @@ export class OpacityTransitions {
         object.visible=target.opacity>0;this.active.delete(object);
       }
     }
+    return this.active.size > 0;
   }
   clear() {
     this.active.clear();this.targets=new WeakMap();

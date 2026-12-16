@@ -141,6 +141,7 @@ export class CityScene {
   private clock = new THREE.Clock();
   private touchFrames = new Map<string, number[]>();
   private maxTouches = 1;
+  private transitions = new Set<Building>();
   private edgeSig = '';
   private camAnim: { t: number; dur: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
   private homePos = new THREE.Vector3(46, 38, 52);
@@ -151,9 +152,12 @@ export class CityScene {
 
   constructor(canvas: HTMLCanvasElement, container: HTMLElement) {
     this.container = container;
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
+    // The light is fixed. Camera motion, particles and bloom don't move casters.
+    renderer.shadowMap.autoUpdate = false;
+    renderer.domElement.addEventListener('webglcontextrestored', this.invalidateShadows);
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
@@ -271,8 +275,11 @@ export class CityScene {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
-    renderer.setAnimationLoop(() => this.tick());
   }
+
+  private invalidateShadows = () => {
+    this.renderer.shadowMap.needsUpdate = true;
+  };
 
   setRunning(on: boolean): void {
     if (this.disposed) return;
@@ -346,6 +353,7 @@ export class CityScene {
         roughness: 0.55, metalness: 0.3, transparent: true, opacity: 1,
       });
       const mesh = new THREE.Mesh(this.boxGeo, mat);
+      mesh.matrixAutoUpdate = false;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.id = id;
@@ -507,7 +515,9 @@ export class CityScene {
       b.target.height = Math.min(60, h);
       b.appearance = app;
       if (opts.instant) this.updateBuilding(b, 1);
+      else this.transitions.add(b);
     }
+    if (opts.instant) this.invalidateShadows();
     this.rebuildEdges();
     if (opts.pulse) {
       this.pulse(snap.added, 0xa3e635);
@@ -547,19 +557,46 @@ export class CityScene {
     if (sig === this.edgeSig) return;
     this.edgeSig = sig;
     dispose(this.edgeGroup);
-    const kinds = p.edgeMode === 'all' ? ['inherits', 'implements', 'references'] : ['inherits', 'implements'];
-    for (const [s, t, kind] of this.data.timeline[this.frame].edges) {
-      if (!kinds.includes(kind)) continue;
-      const bs = this.buildings.get(s), bt = this.buildings.get(t);
-      if (!bs || !bt || !bs.appearance.visible || !bt.appearance.visible) continue;
-      if (bs.registry.first > this.frame || bt.registry.first > this.frame) continue;
-      const a = new THREE.Vector3(bs.target.x, bs.target.height + 0.4, bs.target.z);
-      const b = new THREE.Vector3(bt.target.x, bt.target.height + 0.4, bt.target.z);
-      const mid = a.clone().add(b).multiplyScalar(0.5);
-      mid.y += a.distanceTo(b) * 0.22 + 2;
-      const geo = new THREE.BufferGeometry().setFromPoints(new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(22));
-      const mat = new THREE.LineBasicMaterial({ color: EDGE_COLORS[kind] ?? 0x54688f, transparent: true, opacity: kind === 'references' ? 0.16 : 0.4, depthWrite: false });
-      this.edgeGroup.add(new THREE.Line(geo, mat));
+    type Endpoint = Building['target'];
+    const batches = new Map<string, [Endpoint, Endpoint][]>();
+    for (const [source, target, kind] of this.data.timeline[this.frame].edges) {
+      if (kind !== 'inherits' && kind !== 'implements' && !(kind === 'references' && p.edgeMode === 'all')) continue;
+      const a = this.buildings.get(source), b = this.buildings.get(target);
+      if (!a?.appearance.visible || !b?.appearance.visible) continue;
+      if (a.registry.first > this.frame || b.registry.first > this.frame) continue;
+      let batch = batches.get(kind);
+      if (!batch) batches.set(kind, batch = []);
+      batch.push([a.target, b.target]);
+    }
+    // Share curve vertices between adjacent segments, never between edges.
+    const steps = 22;
+    const curve = new THREE.QuadraticBezierCurve3();
+    const point = new THREE.Vector3();
+    for (const [kind, edges] of batches) {
+      const count = edges.length * (steps + 1);
+      const positions = new Float32Array(count * 3);
+      const Index = count > 65535 ? Uint32Array : Uint16Array;
+      const indices = new Index(edges.length * steps * 2);
+      let vertex = 0, index = 0;
+      for (const [source, target] of edges) {
+        const a = curve.v0.set(source.x, source.height + 0.4, source.z);
+        const b = curve.v2.set(target.x, target.height + 0.4, target.z);
+        curve.v1.addVectors(a, b).multiplyScalar(0.5);
+        curve.v1.y += a.distanceTo(b) * 0.22 + 2;
+        for (let i = 0; i <= steps; i++, vertex++) {
+          curve.getPoint(i / steps, point).toArray(positions, vertex * 3);
+          if (i === 0) continue;
+          indices[index++] = vertex - 1;
+          indices[index++] = vertex;
+        }
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      const material = new THREE.LineBasicMaterial({
+        color: EDGE_COLORS[kind], transparent: true, opacity: kind === 'references' ? 0.16 : 0.4, depthWrite: false,
+      });
+      this.edgeGroup.add(new THREE.LineSegments(geometry, material));
     }
   }
 
@@ -568,18 +605,37 @@ export class CityScene {
     Object.assign(this.params, patch);
     const p = this.params;
     if (p.fog !== prev.fog) (this.scene.fog as THREE.FogExp2).density = 0.0068 * p.fog;
-    if (p.bloom !== prev.bloom) this.bloomPass.strength = p.bloom;
+    if (p.bloom !== prev.bloom) {
+      this.bloomPass.strength = p.bloom;
+      this.bloomPass.enabled = p.bloom > 0;
+    }
     if (p.orbit !== prev.orbit) this.controls.autoRotate = p.orbit;
     if (p.particles !== prev.particles) this.dust.visible = p.particles;
     if (p.labels !== prev.labels) for (const d of this.districts.values()) d.label.visible = p.labels;
     if (!this.data) return;
-    if (p.spacing !== prev.spacing || p.footprintMetric !== prev.footprintMetric) this.layout();
+    const relayout = p.spacing !== prev.spacing || p.footprintMetric !== prev.footprintMetric;
+    if (relayout) this.layout();
     if (p.heightMetric !== prev.heightMetric) this.updateAutoBoost();
-    this.setFrame(this.frame);
+    if (relayout || p.heightMetric !== prev.heightMetric || p.heightScale !== prev.heightScale ||
+        p.colorMode !== prev.colorMode || p.ghostOpacity !== prev.ghostOpacity || p.refIdx !== prev.refIdx ||
+        p.window !== prev.window) this.setFrame(this.frame);
+    else if (p.edgeMode !== prev.edgeMode) this.rebuildEdges();
   }
 
-  setHover(id: string | null): void { this.hoverId = id; }
+  private wake(id: string | null) {
+    const building = id && this.buildings.get(id);
+    if (building) this.transitions.add(building);
+  }
+
+  setHover(id: string | null): void {
+    if (id === this.hoverId) return;
+    this.wake(this.hoverId);
+    this.wake(id);
+    this.hoverId = id;
+  }
   setSelected(id: string | null): void {
+    this.wake(this.selectedId);
+    this.wake(id);
     this.selectedId = id;
     this.selRing.visible = !!id;
   }
@@ -615,9 +671,17 @@ export class CityScene {
   private updateBuilding({ id, mesh, target, appearance }: Building, progress: number, time?: number) {
     const { material, position, scale } = mesh;
     const lerp = THREE.MathUtils.lerp;
-    position.set(lerp(position.x, target.x, progress), 0.18, lerp(position.z, target.z, progress));
-    scale.x = scale.z = lerp(scale.x, target.footprint, progress);
-    scale.y = Math.max(0.01, lerp(scale.y, target.height, progress));
+    const moving = position.x !== target.x || position.z !== target.z || position.y !== 0.18 ||
+      scale.x !== target.footprint || scale.y !== target.height;
+    if (moving) {
+      const step = Math.max(Math.abs(position.x - target.x), Math.abs(position.z - target.z),
+        Math.abs(scale.x - target.footprint), Math.abs(scale.y - target.height)) < 0.0001 ? 1 : progress;
+      position.set(lerp(position.x, target.x, step), 0.18, lerp(position.z, target.z, step));
+      scale.x = scale.z = lerp(scale.x, target.footprint, step);
+      scale.y = lerp(scale.y, target.height, step);
+      mesh.updateMatrix();
+      this.invalidateShadows();
+    }
     material.color.lerp(appearance.color, progress);
     material.emissive.copy(material.color);
     material.opacity = lerp(material.opacity, appearance.opacity, progress);
@@ -627,9 +691,21 @@ export class CityScene {
       if (id === this.selectedId) glow += 0.4 + 0.18 * Math.sin(time * 4.2);
     }
     material.emissiveIntensity = lerp(material.emissiveIntensity, glow, Math.min(1, progress * 2));
+    const visible = appearance.visible || (time !== undefined && material.opacity > 0.01);
+    if (mesh.visible !== visible || material.wireframe !== appearance.wire) this.invalidateShadows();
     material.wireframe = appearance.wire;
     material.depthWrite = material.opacity > 0.55;
-    mesh.visible = appearance.visible || (time !== undefined && material.opacity > 0.01);
+    mesh.visible = visible;
+    if (moving || id === this.selectedId || Math.abs(material.emissiveIntensity - glow) > 0.0001 ||
+        Math.abs(material.opacity - appearance.opacity) > 0.0001 ||
+        Math.abs(material.color.r - appearance.color.r) > 0.0001 ||
+        Math.abs(material.color.g - appearance.color.g) > 0.0001 ||
+        Math.abs(material.color.b - appearance.color.b) > 0.0001) return true;
+    material.color.copy(appearance.color);
+    material.emissive.copy(appearance.color);
+    material.opacity = appearance.opacity;
+    material.emissiveIntensity = glow;
+    return false;
   }
 
   private clearCity(): void {
@@ -638,6 +714,7 @@ export class CityScene {
       this.cityGroup.remove(b.mesh);
     }
     this.buildings.clear();
+    this.transitions.clear();
     for (const d of this.districts.values()) {
       dispose(d.plate);
       dispose(d.label);
@@ -663,7 +740,9 @@ export class CityScene {
       if (u >= 1) this.camAnim = null;
     }
     this.controls.update();
-    for (const building of this.buildings.values()) this.updateBuilding(building, k, t);
+    for (const building of this.transitions) {
+      if (!this.updateBuilding(building, k, t)) this.transitions.delete(building);
+    }
     if (this.selectedId) {
       const b = this.buildings.get(this.selectedId);
       if (b) {
@@ -703,6 +782,12 @@ export class CityScene {
     this.resizeObserver.disconnect();
     this.clearCity();
     this.controls.dispose();
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.invalidateShadows);
+    this.boxGeo.dispose();
+    this.facades.forEach(texture => texture.dispose());
+    for (const pass of this.composer.passes) pass.dispose();
+    this.composer.dispose();
+    dispose(this.scene);
     this.renderer.dispose();
   }
 }
