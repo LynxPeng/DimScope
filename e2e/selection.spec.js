@@ -36,20 +36,50 @@ async function arrows(page) {
           right = x;
         }
       }
-      if (right - left < 4) continue;
-      if (!bands.length || bands.at(-1).end < y - 2) bands.push({start:y, x:r.left + (left + right)/2});
+      if (right - left < 1) continue;
+      if (!bands.length || bands.at(-1).end < y - 2) bands.push({start:y, x:r.left + (left + right)/2, widths:[]});
       bands.at(-1).end = y;
+      bands.at(-1).widths.push(right - left + 1);
     }
-    return bands.map(b => ({x: b.x, y: r.top + (b.start + b.end)/2, length: b.end - b.start}));
+    return bands.map(b => ({
+      x: b.x, y: r.top + (b.start + b.end)/2, length: b.end - b.start + 1,
+      head: Math.max(...b.widths), shaft: b.widths.sort((a, b) => a - b)[Math.floor(b.widths.length / 2)],
+    }));
   });
 }
+
+test('slim lift arrows zoom with the diagram and stay draggable', async ({page}) => {
+  await page.locator('.library [data-action="add:uml"]').click();
+  await page.locator('#angle').selectOption('iso');
+  const initial = await arrows(page);
+  expect(initial).toHaveLength(2);
+  for (const arrow of initial) {
+    expect(arrow.shaft / arrow.length).toBeLessThan(0.1);
+    expect(arrow.head / arrow.length).toBeLessThan(0.3);
+  }
+  for (const [steps, zoom] of [[-3, 51], [6, 195]]) {
+    const button = page.locator(steps > 0 ? '.viewbar [data-action=in]' : '.viewbar [data-action=out]');
+    await button.evaluate((el, n) => { for (let i = 0; i < n; i++) el.click(); }, Math.abs(steps));
+    await expect(page.locator('#zoom')).toHaveText(zoom + '%');
+    const handles = await arrows(page);
+    expect(handles).toHaveLength(2);
+    for (const [i, arrow] of handles.entries()) {
+      for (const key of ['length', 'head', 'shaft']) {
+        expect(Math.abs(arrow[key] - initial[i][key] * zoom / 100)).toBeLessThanOrEqual(3);
+      }
+    }
+    const [up, down] = handles;
+    expect(Math.abs(down.y - up.y - (initial[1].y - initial[0].y) * zoom / 100)).toBeLessThanOrEqual(4);
+    await page.mouse.move(up.x + up.head / 3, up.y);
+    await expect(canvas(page)).toHaveCSS('cursor', 'ns-resize');
+  }
+});
 
 test('both 3D arrows move only Y, cancel restores the selection, top view disables lift', async ({page}) => {
   await page.locator('.library [data-action="add:uml"]').click();
   await page.locator('#angle').selectOption('iso');
   const handles = await arrows(page);
   expect(handles).toHaveLength(2);
-  for (const handle of handles) expect(handle.length).toBeGreaterThan(80);
   const [up, down] = handles;
   await page.mouse.move(up.x, up.y);
   await expect(canvas(page)).toHaveCSS('cursor','ns-resize');
@@ -64,7 +94,7 @@ test('both 3D arrows move only Y, cancel restores the selection, top view disabl
   expect(await field(page, 0)).toBe(0);
   expect(await field(page, 2)).toBe(0);
   await page.keyboard.press('Control+z');
-  await drag(page, up.x, up.y, -40, -90);
+  await drag(page, up.x + up.head / 3, up.y, -40, -90);
   expect(await field(page, 1)).toBeGreaterThan(0);
   await page.keyboard.press('Control+z');
   await page.locator('#angle').selectOption('top');

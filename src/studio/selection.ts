@@ -2,9 +2,10 @@ import * as T from 'three';
 import type { Shape } from './diagram';
 import { catalog } from './catalog';
 
-// A single revolved profile gives the shaft, shoulder and tip one translucent surface.
+// Like nodes, the arrows and their grab radius use diagram units.
+const LENGTH = 0.72, HEAD_RADIUS = 0.08, GAP = 0.15;
 function arrow() {
-  const profile = [[0, 0], [8, 0], [9, 1], [9, 53], [9, 54], [23, 54], [23, 55], [0, 100]];
+  const profile = [[0, 0], [0.025, 0], [0.025, 0.52], [HEAD_RADIUS, 0.52], [HEAD_RADIUS, 0.525], [0, LENGTH]];
   const geometry = new T.LatheGeometry(profile.map(([r, y]) => new T.Vector2(r, y)), 48);
   const material = new T.MeshPhongMaterial({
     color: 0x0dc788, specular: 0x8afad5, shininess: 28,
@@ -23,10 +24,9 @@ export class SelectionOverlay {
   private down = this.up.clone();
   private showAxis = false;
   private label = false;
-  private toolbar: HTMLElement;
+  private point = new T.Vector3();
 
   constructor(private host: HTMLElement, private camera: T.OrthographicCamera) {
-    this.toolbar = host.querySelector('.viewbar')!;
     this.marquee.className = 'marquee';
     this.readout.className = 'height-readout';
     this.marquee.hidden = this.readout.hidden = true;
@@ -78,34 +78,21 @@ export class SelectionOverlay {
   }
 
   update() {
-    const scale = this.showAxis ? this.liftScale : 0;
-    this.up.visible = this.down.visible = !!scale;
-    if (!scale) return;
+    this.up.visible = this.down.visible = this.showAxis && !!this.liftScale;
+    if (!this.up.visible) return;
     this.bounds.makeEmpty();
     for (const helper of this.helpers.values()) this.bounds.union(helper.box);
-    const center = this.bounds.getCenter(new T.Vector3());
-    const { x, y, z } = center;
-    const screen = center.project(this.camera);
-    const h = this.host.clientHeight;
-    const pixel = (this.camera.top - this.camera.bottom) / h / this.camera.zoom;
-    // Preserve a large grab target at any zoom without rotating away from world Y.
-    const axis = pixel / scale;
-    this.up.scale.set(pixel, axis, pixel);
-    this.down.scale.copy(this.up.scale);
-    // Slide along Y toward the selection when a large shape fills the viewport.
-    const mid = (1 - screen.y) * h / 2;
-    const overBar = Math.abs(screen.x) * this.host.clientWidth < this.toolbar.offsetWidth + 48;
-    const end = overBar ? this.toolbar.offsetTop : h;
-    const gap = (this.bounds.max.y - y) / axis + 18;
-    const above = gap + (this.label ? 1.1 / axis : 0);
-    this.up.position.set(x, y + Math.max(18, Math.min(above, mid - 108)) * axis, z);
-    this.down.position.set(x, y - Math.max(18, Math.min(gap, end - mid - 108)) * axis, z);
-    this.up.updateMatrixWorld();
-    this.down.updateMatrixWorld();
+    const { x, z } = this.bounds.getCenter(this.point);
+    this.up.position.set(x, this.bounds.max.y + GAP + (this.label ? 1.1 : 0), z);
+    this.down.position.set(x, this.bounds.min.y - GAP, z);
   }
 
-  hit(ray: T.Raycaster) {
-    return this.up.visible && ray.intersectObjects([this.up, this.down], false).length > 0;
+  hit({ray}: T.Raycaster) {
+    if (!this.up.visible) return false;
+    // Extend the cone's grab width along the thin shaft.
+    const up = this.up.position, down = this.down.position;
+    return ray.distanceSqToSegment(up, this.point.copy(up).setY(up.y + LENGTH)) <= HEAD_RADIUS ** 2 ||
+      ray.distanceSqToSegment(down, this.point.copy(down).setY(down.y - LENGTH)) <= HEAD_RADIUS ** 2;
   }
 
   showHeight(y: number, group: boolean, pointer: PointerEvent) {
