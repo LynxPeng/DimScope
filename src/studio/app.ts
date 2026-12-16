@@ -10,7 +10,10 @@ import { projectImporter } from './project';
 import { Viewport } from './viewport';
 import type { Tool } from './viewport';
 import { mouseForm, bindMouseForm, shortcut, mouse } from './mouse';
-import { welcome, workspace, inspector, button, shapeFields, contextItems } from './ui';
+import { checkMode, modeOf } from './uml/schema';
+import { place } from './uml/sync';
+import { bindUmlPanel, umlPanel } from './uml/panel';
+import { welcome, library, workspace, inspector, button, shapeFields, contextItems } from './ui';
 import { icon } from './icons';
 
 const root = $('app');
@@ -95,6 +98,16 @@ function canvasHint(empty: boolean, resizable: boolean) {
 function refresh(keepFields = false) {
   if (!editor || !viewport) return;
   const { doc, presenting } = editor;
+  const picker = $<HTMLSelectElement>('diagram-mode');
+  const mode = modeOf(doc);
+  picker.value = doc.mode || 'free';
+  if (picker.dataset.mode !== picker.value) {
+    picker.dataset.mode = picker.value;
+    $('palette').innerHTML = library(doc);
+    root.querySelector<HTMLButtonElement>('[data-action=uml-code]')!.hidden = !mode;
+    for (const b of root.querySelectorAll<HTMLButtonElement>('nav [data-action^="add:"]'))
+      b.hidden = !!mode && !mode.kinds.includes(b.dataset.action!.slice(4));
+  }
   const all = [...doc.shapes, ...doc.links];
   const items = all.filter(o => selected.has(o.id));
   if (items.length !== selected.size) selected = new Set(items.map(o => o.id));
@@ -134,10 +147,10 @@ function choose(id: string) {
   if (tool === 'link' && id) {
     if (!editor.doc.shapes.some((n) => n.id === id)) return;
     const [from] = selected;
-    if (from && from !== id) {
+    if (from && (from !== id || modeOf(editor.doc))) {
       assignTool('select');
       edit((doc) => {
-        selected = new Set([connect(doc, from, id).id]);
+        selected = new Set([connect(doc, from, id, modeOf(doc)?.links[0]).id]);
       });
       return;
     }
@@ -147,8 +160,10 @@ function choose(id: string) {
 }
 function insert(key: string, point?: Vec) {
   if (!editor || editor.presenting || !catalog.has(key)) return;
+  const mode = modeOf(editor.doc);
+  if (mode && !mode.kinds.includes(key)) return message('该图形不属于' + mode.title);
   const at = point ?? viewport!.center();
-  if (!point) {
+  if (!point && !mode) {
     const size = catalog.get(key)!.size;
     for (const n of [...editor.doc.shapes].sort(
       (a, b) => a.position[0] - a.size[0] / 2 - b.position[0] + b.size[0] / 2,
@@ -158,6 +173,10 @@ function insert(key: string, point?: Vec) {
     }
   }
   const shape = createShape(key, at);
+  if (!point && mode) {
+    const shapes = editor.doc.shapes;
+    place(shape,shapes,mode.direction === 'column',shapes.at(-1));
+  }
   assignTool('select');
   selected = new Set([shape.id]);
   edit((doc) => doc.shapes.push(shape));
@@ -205,7 +224,7 @@ async function open(doc: Diagram, id: string = uid()) {
   assignTool('select');
   refresh();
   persist();
-  const angle = doc.shapes.some((n) => n.kind === 'uml') ? 'top' : 'iso';
+  const angle = modeOf(doc) || doc.shapes.some((n) => n.kind === 'uml') ? 'top' : 'iso';
   $<HTMLSelectElement>('angle').value = angle;
   viewport.fit(angle);
   if (doc.camera) {
@@ -407,13 +426,23 @@ async function action(id: string) {
     case 'help':
       return dialog(
         '操作指南',
-        `<section class="guide"><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>${shortcut('primary')}拖动空白处框选，按 Ctrl 单击增减选择。拖动选中图形可整体移动，拖动上下箭头或按 Shift 拖动可调整高度。完全俯视时只能在平面内移动。按 Esc 取消拖动。</p><p>${shortcut('pan')}拖动平移，${shortcut('orbit')}拖动旋转${mouse.alternate ? '，也可用' + shortcut('alternate') + '旋转' : ''}，滚轮缩放。按 F 聚焦选区，未选择时适应窗口。</p><p>${shortcut('menu')}单击打开快捷菜单。通过“工具 → 鼠标设置”更改按键。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>`,
+        `<section class="guide"><p>在左侧选择绘图模式。固定图种可通过“UML 代码”双向编辑，应用后按 Ctrl + Z 可整体撤销。</p><p>从图形库拖入图形，或点击添加。双击图形编辑内容，Ctrl + Enter 保存。</p><p>选中 UML 类框，拖动四角等比缩放，拖边中点调整宽度或纵深，按 Esc 取消。</p><p>用“连线”依次点击起点和终点，在右侧修改关系。按 Esc 取消当前工具。</p><p>${shortcut('primary')}拖动空白处框选，按 Ctrl 单击增减选择。拖动选中图形可整体移动，拖动上下箭头或按 Shift 拖动可调整高度。完全俯视时只能在平面内移动。按 Esc 取消拖动。</p><p>${shortcut('pan')}拖动平移，${shortcut('orbit')}拖动旋转${mouse.alternate ? '，也可用' + shortcut('alternate') + '旋转' : ''}，滚轮缩放。按 F 聚焦选区，未选择时适应窗口。</p><p>${shortcut('menu')}单击打开快捷菜单。通过“工具 → 鼠标设置”更改按键。</p><p>Ctrl + S 保存文件，Ctrl + Z 撤销，Ctrl + Y 重做。按 F5 进入只读展示，Esc 返回编辑。</p><p>通过“工具”进入项目分析，查看提交历史和演化城市。</p></section>`,
       );
   }
   if (!editor || !viewport) return;
   const current = editor,
     doc = current.doc;
   switch (command) {
+    case 'uml-code':
+      if (!modeOf(doc)) return;
+      dialog('UML 代码', umlPanel(doc));
+      bindUmlPanel(modal,doc,({doc: next,added}) => {
+        assignTool('select');
+        selected = new Set();
+        edit(d => Object.assign(d,next));
+        if (added.size) viewport!.fit();
+      });
+      break;
     case 'save':
     case 'png':
       if (await saveFile(doc, command === 'png' ? viewport.png() : undefined))
@@ -467,7 +496,9 @@ async function action(id: string) {
           const copy = structuredClone(node);
           copy.id = uid();
           selected = new Set([copy.id]);
-          copy.position[0] += copy.size[0] + 0.6;
+          delete copy.data.umlAlias;
+          if (modeOf(d)) place(copy,d.shapes,modeOf(d)!.direction === 'column',node);
+          else copy.position[0] += copy.size[0] + 0.6;
           copy.name += ' 副本';
           d.shapes.push(copy);
         });
@@ -532,6 +563,19 @@ root.addEventListener('dragstart', (e) => {
 root.addEventListener('change', (e) => {
   const input = e.target as HTMLInputElement;
   const { value } = input;
+  if (input.id === 'diagram-mode' && editor && viewport) {
+    const mode = value === 'free' ? undefined : value;
+    try {
+      checkMode({...editor.doc, mode});
+      assignTool('select');
+      edit(d => { d.mode = mode; });
+      if (mode && !editor.doc.shapes.length) run('top');
+    } catch (error) {
+      input.value = editor.doc.mode ?? 'free';
+      message(error);
+    }
+    return;
+  }
   if (input.id === 'angle') {
     run(value);
     return;
@@ -543,6 +587,8 @@ root.addEventListener('change', (e) => {
     return;
   }
   if (!input.dataset.field) return;
+  if (input.dataset.field === 'kind' && editor && modeOf(editor.doc) && !modeOf(editor.doc)!.links.includes(value))
+    return refresh();
   const [key, index] = input.dataset.field.split(':');
   edit((doc) => {
     const obj = [...doc.shapes, ...doc.links].find((o) => selected.has(o.id));

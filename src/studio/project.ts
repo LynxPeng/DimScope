@@ -15,6 +15,7 @@ export const projectImporter: Importer<Project> = {
     const { layout } = await getLayout(JSON.stringify([repo.path, repo.scope, repo.language]), graph, 'elk');
     signal.throwIfAborted();
     const doc = blank(repo.name + ' 类图');
+    doc.mode = 'class';
     doc.data = {
       project: { path: repo.path, scope: repo.scope, language: repo.language },
       commit: graph.commit,

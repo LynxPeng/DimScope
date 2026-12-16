@@ -1,3 +1,5 @@
+import { relations, symbols } from './uml/schema';
+import { glyph } from './uml/glyphs';
 import { fitLine } from '../fonts/layout';
 import { VectorPanel } from '../vector-text';
 import * as T from 'three';
@@ -13,7 +15,7 @@ export interface ShapeType {
   color: string;
   fields?: Record<string, string>;
   defaults?: Record<string, string>;
-  draw: (shape: Shape) => T.Object3D;
+  draw: (shape: Shape, span?: number) => T.Object3D;
   label?: boolean;
   resizePlane?: 'xz';
 }
@@ -90,7 +92,7 @@ function classFace(n: Shape) {
   const room = width - 2 * inset;
   panel.rect(0, 0, width, head, n.color);
   if (height > head) panel.rect(0, head, width, height - head, '#ffffff');
-  if (head >= title * 1.12) panel.text(n.name, inset, head / 2 + title * 0.36, title, '#ffffff', room, 'bold');
+  if (head >= title * 1.12) panel.text(n.kind === 'uml' ? n.name : '«'+n.kind+'» '+n.name, inset, head / 2 + title * 0.36, title, '#ffffff', room, 'bold');
   const sections = ['attributes', 'methods'].map((key) =>
     String(n.data[key] || '')
       .split(/\r?\n/)
@@ -211,10 +213,14 @@ registerShape('switch', {
   draw: (n) => array(n, 1, true),
 });
 
-export const linkTypes = new Map([
-  ['arrow', { title: '有向连接', arrow: true, dashed: false }],
-  ['line', { title: '无向连接', arrow: false, dashed: false }],
-  ['references', { title: '依赖', arrow: true, dashed: true }],
-  ['inherits', { title: '继承', arrow: true, dashed: false }],
-  ['implements', { title: '实现', arrow: true, dashed: true }],
-]);
+for (const [key,def] of symbols) {
+  if (key === 'uml') continue;
+  registerShape(key, {
+    title:def.title, category:'UML 图元', size:def.size, fields:def.fields,
+    color: palette[0], label:false, resizePlane:'xz', draw:def.glyph === 'class' ? card : glyph,
+  });
+}
+
+export const linkTypes = new Map([...relations].map(([key,[title,token]]) => [key,{
+  title, arrow: token.includes('>'), dashed: token.startsWith('.') || key === 'reply',
+}]));

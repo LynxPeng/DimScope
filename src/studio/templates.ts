@@ -46,6 +46,7 @@ function cluster() {
 }
 function uml() {
   const doc = blank('订单系统类图');
+  doc.mode = 'class';
   const add = (at: Vec, name: string, fields: string, methods: string, c: number): Shape => {
     const node = createShape('uml', at, name);
     node.data = { attributes: fields, methods };

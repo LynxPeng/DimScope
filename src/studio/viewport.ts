@@ -1,3 +1,4 @@
+import { duration } from './uml/time';
 import { dispose } from '../shared/dispose';
 import * as T from 'three';
 import { installPanelText } from '../vector-text';
@@ -7,6 +8,7 @@ import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
 import { catalog } from './catalog.ts';
 import { ResizeHandles } from './resize.ts';
 import { translate } from './diagram';
+import { lanes } from './uml/paths';
 import { navigation, primary } from './mouse';
 import { SelectionOverlay } from './selection';
 
@@ -270,6 +272,7 @@ export class Viewport {
 
   private indexDrag(ids: Set<string>) {
     return {
+      routes: lanes(this.doc),
       objects: new Map(this.content.children.map(o => [o.userData.id, o])),
       nodes: new Map(this.doc.shapes.map(n => [n.id, n])),
       moving: this.doc.shapes.filter(n => ids.has(n.id)),
@@ -281,7 +284,7 @@ export class Viewport {
       this.dragIndex = this.indexDrag(ids);
       if (!resized) this.overlay.show(this.dragIndex.moving, true, this.doc.view.labels);
     }
-    const { objects, nodes, moving, links } = this.dragIndex;
+    const { objects, nodes, moving, links, routes } = this.dragIndex;
     const replace = (id: string, object: T.Object3D) => {
       const old = objects.get(id)!;
       this.content.remove(old);
@@ -292,7 +295,7 @@ export class Viewport {
     this.pendingPreview = () => {
       for (const node of moving) {
         const next = resized ?? { ...node, position: translate(node.position, delta!) };
-        if (resized) replace(node.id, resizeObject(next, this.doc.view.labels));
+        if (resized) replace(node.id, resizeObject(next, this.doc.view.labels, duration(this.doc)));
         else {
           const root = objects.get(node.id)!;
           delete root.userData.signature;
@@ -306,7 +309,7 @@ export class Viewport {
           const root = objects.get(link.id)!;
           delete root.userData.signature;
           root.position.fromArray(delta);
-        } else replace(link.id, linkObject({ ...link, route: undefined }, nodes, false));
+        } else replace(link.id, linkObject({ ...link, route: undefined }, nodes, false, routes.get(link.id)));
       }
     };
     this.render();

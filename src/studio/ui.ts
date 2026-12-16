@@ -6,6 +6,7 @@ import type { Diagram, Link, Shape } from './diagram';
 import { catalog, createShape, linkTypes, palette } from './catalog';
 import { templates } from './templates';
 import { previews } from './scene';
+import { modeOf, modes } from './uml/schema';
 import { shortcut } from './mouse';
 import art from './blueprint.svg';
 
@@ -114,18 +115,29 @@ export function welcome() {
   </main>`;
 }
 
-function library() {
+export function library(doc: Diagram) {
+  const mode = modeOf(doc);
   const groups = new Map<string, string[]>();
   for (const [key, {category, title}] of catalog) {
-    if (!groups.has(category)) groups.set(category, []);
-    groups.get(category)!.push(`<button draggable="true" data-action="add:${esc(key)}" title="点击添加或拖入画布">
+    if (mode && !mode.kinds.includes(key)) continue;
+    const group = mode?.title ?? category;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(`<button draggable="true" data-action="add:${esc(key)}" title="点击添加或拖入画布">
       ${preview(key,title)}<span>${esc(title)}</span></button>`);
   }
-  return Array.from(groups, ([category, buttons]) => `<details open>
+  return Array.from(groups, ([category, buttons]) => `<details ${category==='UML 图元'?'':'open'}>
     <summary>${icon('ChevronDown',14)}${esc(category)}</summary>
     <div class="library">${buttons.join('')}</div></details>`).join('');
 }
 
+function modePicker() {
+  const groups = [...new Set([...modes.values()].map(m => m.group))];
+  const options = groups.map(group => `<optgroup label="${group}">${[...modes].filter(([,m]) => m.group===group)
+    .map(([key,m]) => `<option value="${key}">${m.title}</option>`).join('')}</optgroup>`);
+  return `<div class="mode-picker"><label>绘图模式<select id="diagram-mode" aria-label="绘图模式">
+    <option value="free">自由模式</option>${options.join('')}</select></label>
+    ${button('uml-code','UML 代码','CodeXml')}</div>`;
+}
 export function workspace() {
   const small = (id: string, label: string, glyph: Icon) => button(id, label, glyph, '', true);
   return `${header(true)}
@@ -138,7 +150,7 @@ export function workspace() {
       ${button('import','导入项目','Import')}${small('png','导出 PNG','Image')}
     </div>
     <div class="workspace">
-      <aside class="left"><h3>${icon('Blocks')}图形库</h3>${library()}<h3>${icon('Layers')}对象列表</h3><div id="objects"></div></aside>
+      <aside class="left">${modePicker()}<h3>${icon('Blocks')}图形库</h3><div id="palette"></div><h3>${icon('Layers')}对象列表</h3><div id="objects"></div></aside>
       <main id="stage">
         <div class="docname">${icon('File')}<input maxlength="120" aria-label="图表名称" id="title"></div>
         <div class="viewbar"><select id="angle" aria-label="视角">
@@ -202,11 +214,13 @@ export function inspector(doc: Diagram, obj?: Shape | Link, count = 0) {
     <h4>颜色</h4>${swatches(obj.color,'color')}</section>`;
   if ('from' in obj) {
     const name = (id: string) => esc(doc.shapes.find(s=>s.id===id)?.name);
-    const options = Array.from(linkTypes, ([key, type]) =>
+    const options = Array.from([...linkTypes].filter(([key]) => !modeOf(doc) || modeOf(doc)!.links.includes(key)), ([key, type]) =>
       `<option value="${esc(key)}" ${obj.kind===key?'selected':''}>${esc(type.title)}</option>`);
     return `<h3>${icon('Link2')}连接属性</h3>${common}
       <section><p>${name(obj.from)} → ${name(obj.to)}</p>
-      <label>关系类型<select data-field="kind">${options.join('')}</select></label></section>`;
+      <label>关系类型<select data-field="kind">${options.join('')}</select></label>
+      ${['class','object'].includes(doc.mode ?? '') ? ['source','target'].map((side,i) =>
+        `<label>${i?'终点':'起点'}多重性<input data-field="data:${side}Multiplicity" value="${esc(obj.data[side+'Multiplicity'] ?? '')}"></label>`).join('') : ''}</section>`;
   }
   return `<h3>${icon('Settings2')}${esc(catalog.get(obj.kind)?.title ?? obj.kind)}属性</h3>${common}
     <section><h4>位置</h4>${coordinates(obj,'position',['X','Y','Z'])}

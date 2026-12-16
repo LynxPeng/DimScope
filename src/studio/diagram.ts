@@ -1,3 +1,4 @@
+import { checkMode, modeOf } from './uml/schema.ts';
 export type Vec = [number, number, number];
 export type CameraPose = { direction: Vec; target: Vec; zoom: number };
 export type Data = Record<string, unknown>;
@@ -24,6 +25,7 @@ export type TrackEvent = {
 };
 export interface Diagram {
   version: 1;
+  mode?: string;
   title: string;
   shapes: Shape[];
   links: Link[];
@@ -59,7 +61,9 @@ export function makeShape(
   return { id: uid(), kind, name, position, size: [...size], color, data, ports: [] };
 }
 export function connect(doc: Diagram, from: string, to: string, kind = 'arrow', color = '#4876c5'): Link {
-  if (from === to || ![from, to].every((id) => doc.shapes.some((n) => n.id === id)))
+  const mode = modeOf(doc);
+  if (mode && !mode.links.includes(kind)) throw Error('当前图种不支持此关系。');
+  if ((!mode && from === to) || ![from, to].every((id) => doc.shapes.some((n) => n.id === id)))
     throw Error('请选择两个不同的图形');
   const edge = { id: uid(), from, to, kind, color, name: '', data: {} };
   doc.links.push(edge);
@@ -174,6 +178,8 @@ export function parseDiagram(raw: string): Diagram {
       !record(e.data)
     )
       fail();
+  if (d.mode !== undefined && !key(d.mode)) fail();
+  checkMode(d);
   return d;
 }
 
@@ -195,6 +201,7 @@ export class Editor {
     if (this.presenting) return;
     const draft = structuredClone(this.doc);
     change(draft);
+    checkMode(draft);
     this.undo.push(this.doc);
     if (this.undo.length > 50) this.undo.shift();
     this.doc = draft;

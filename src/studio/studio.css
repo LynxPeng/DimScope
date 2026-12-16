@@ -858,3 +858,29 @@ dialog .actions {
     left: 10px;
   }
 }
+.mode-picker { padding: 12px; border-bottom: 1px solid var(--line); }
+.mode-picker button { color: var(--blue); background: var(--hover); width: 100%; margin-top: 9px; }
+.mode-picker button[hidden], nav [hidden] { display: none; }
+nav .dropdown { max-height: 76vh; overflow-y: auto; }
+dialog:has(.uml-editor) { width: min(900px,94vw); }
+.uml-editor { display:grid; grid-template-columns: minmax(0,1fr) 222px; gap: 0 20px; }
+.uml-source, .uml-editor aside { height:min(56vh,540px); }
+.uml-editor .uml-source { display:flex; flex-direction:column; gap:8px; }
+.uml-source label { margin:0; font-weight:600; }
+#uml-source {
+  flex:1; resize:none; tab-size:2; padding:14px; background:#f6f9ff; color:#193b6f;
+  font:14px/1.65 Consolas,monospace; white-space:pre; overflow:auto;
+}
+.uml-editor aside { padding-right:8px; }
+.uml-editor aside p { font-size:13px; }
+.uml-editor h4:not(:first-child) { margin:16px 0 5px; }
+.uml-editor code { font:13px/1.7 Consolas,monospace; color:#205ac0; white-space:pre-wrap; }
+.uml-editor aside button { margin-top:12px; color:var(--blue); background:var(--hover); }
+.uml-editor .actions { grid-column:1/-1; }
+.uml-editor output { flex:1; font-size:13px; overflow-wrap:anywhere; color:#186456; }
+.uml-editor .invalid { color:#bd3242; }
+@media (max-width:660px) {
+  .uml-editor { grid-template-columns: 1fr; }
+  .uml-editor aside { height:110px; margin-top:12px; }
+  .uml-editor .actions { flex-wrap:wrap; }
+}

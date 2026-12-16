@@ -1,6 +1,6 @@
 import {
   ArrowLeft, ArrowRight, Box, Blocks, Check, ChevronDown,
-  CircleHelp, Copy, File, FilePlus2, FolderOpen, GitBranch,
+  CircleHelp, CodeXml, Copy, File, FilePlus2, FolderOpen, GitBranch,
   Hand, History, Home, Image, Import, Layers,
   Link2, Minus, MousePointer2, Orbit, PanelLeft, PanelRight,
   Play, Plus, Redo2, RotateCcw, Save, Scan,
@@ -10,7 +10,7 @@ import {
 
 const icons = {
   ArrowLeft, ArrowRight, Box, Blocks, Check, ChevronDown,
-  CircleHelp, Copy, File, FilePlus2, FolderOpen, GitBranch,
+  CircleHelp, CodeXml, Copy, File, FilePlus2, FolderOpen, GitBranch,
   Hand, History, Home, Image, Import, Layers,
   Link2, Minus, MousePointer2, Orbit, PanelLeft, PanelRight,
   Play, Plus, Redo2, RotateCcw, Save, Scan,
