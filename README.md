@@ -6,7 +6,7 @@
 
 从空白画布开始绘图，套用模板，或导入 Git 项目生成可编辑的类图。
 
-[![Version](https://img.shields.io/badge/version-0.2.4-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
+[![Version](https://img.shields.io/badge/version-0.3.0-177f91?style=flat-square)](package.json) [![Python](https://img.shields.io/badge/Python-3.12-177f91?style=flat-square)](environment.yml) [![Node.js](https://img.shields.io/badge/Node.js-24-177f91?style=flat-square)](package.json)
 
 </div>
 
@@ -98,6 +98,8 @@ DimScope 使用扩展关键字表示部分图元，例如 `part`、`metaclass`�
 | 演化城市 | 顶栏「演化城市」切换代码城市视图：建筑=类、街区=包/模块，时间线播放提交演化，颜色/线框/透明表达时间维 |
 
 ## Windows 桌面版
+
+[下载 DimScope v0.3.0 Windows x64 安装包、免安装 ZIP 和校验文件](https://github.com/LynxPeng/DimScope/releases/tag/v0.3.0)
 
 Windows x64 用户可以运行 `DimScope-Setup-*-x64.exe` 安装，或将 `DimScope-*-win-x64.zip` **完整解压**后双击 `DimScope.exe`。保留同目录下的文件和 `resources` 文件夹。无需另装 Python、Git、Node.js 或浏览器，显卡需要支持 WebGL 2。当前本地构建没有代码签名。
 
