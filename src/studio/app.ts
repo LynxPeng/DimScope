@@ -1,7 +1,8 @@
 import { getConfig } from '../shared/api';
 import { byId as $, escapeHTML as esc } from '../shared/dom';
 import './studio.css';
-import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes, moveShapes } from './diagram';
+import { Editor, blank, parseDiagram, uid, connect, remove, resetRoutes, moveShapes,
+  descendants, wrapSpace, unwrapSpace, visibleSpaces, duplicateSpace } from './diagram';
 import type { Diagram, Vec } from './diagram';
 import { catalog, createShape, linkTypes } from './catalog';
 import { templates } from './templates';
@@ -15,6 +16,7 @@ import { place } from './uml/sync';
 import { bindUmlPanel, umlPanel } from './uml/panel';
 import { welcome, library, workspace, inspector, button, shapeFields, contextItems } from './ui';
 import { icon } from './icons';
+import { chartOf, changeChart } from './spatial/model';
 
 const root = $('app');
 const modal = document.createElement('dialog'),
@@ -108,18 +110,22 @@ function refresh(keepFields = false) {
     for (const b of root.querySelectorAll<HTMLButtonElement>('nav [data-action^="add:"]'))
       b.hidden = !!mode && !mode.kinds.includes(b.dataset.action!.slice(4));
   }
-  const all = [...doc.shapes, ...doc.links];
+  const view=visibleSpaces(doc);
+  const all = [...view.shapes, ...view.links];
   const items = all.filter(o => selected.has(o.id));
   if (items.length !== selected.size) selected = new Set(items.map(o => o.id));
-  const current = items.length === 1 ? items[0] : undefined;
+  const current = items.length === 1 ? (view===doc ? items[0] :
+    [...doc.shapes,...doc.links].find(n=>n.id===items[0].id)) : undefined;
   document.title = doc.title + ' · DimScope';
   $<HTMLInputElement>('title').value = doc.title;
   $('stats').textContent = doc.shapes.length + ' 个图形　' + doc.links.length + ' 条连线';
   const resizable = current && 'size' in current && catalog.get(current.kind)?.resizePlane;
   $('hint').textContent = canvasHint(!doc.shapes.length, !!resizable);
+  if (tool==='select' && current && 'size' in current && chartOf(current)?.type==='streams')
+    $('hint').textContent='拖动已选任务调整开始时间 · Alt 拖动调整时长 · Esc 取消';
   $('objects').innerHTML = all.map(n =>
     `<button data-action="pick:${esc(n.id)}" aria-pressed="${selected.has(n.id)}">
-      ${icon('from' in n ? 'Link2' : 'Box',15)}<span>${esc(n.name || linkTypes.get(n.kind)?.title || n.kind)}</span></button>`
+      ${icon('from' in n ? 'Link2' : n.kind==='space'?'Layers':'Box',15)}<span>${'spaceId' in n && n.spaceId?'↳ ':''}${esc(n.name || linkTypes.get(n.kind)?.title || n.kind)}</span></button>`
   ).join('') || '<p>暂无对象</p>';
   if (!keepFields) $('inspector').innerHTML = inspector(doc, current, selected.size);
   for (const [command, disabled] of Object.entries({
@@ -134,7 +140,7 @@ function refresh(keepFields = false) {
       .querySelectorAll<HTMLButtonElement>('[data-action="' + command + '"]')
       .forEach((b) => (b.disabled = disabled));
   }
-  viewport.draw(doc, presenting ? new Set() : selected);
+  viewport.draw(view, presenting ? new Set() : selected);
 }
 function edit(change: (doc: Diagram) => void, keepFields = false) {
   if (!editor || editor.presenting) return;
@@ -142,7 +148,21 @@ function edit(change: (doc: Diagram) => void, keepFields = false) {
   refresh(keepFields);
   persist();
 }
-function choose(id: string) {
+function updateChart(id:string, key:string, value:string) {
+  if(!editor || editor.presenting)return;
+  const node=editor.doc.shapes.find(s=>s.id===id);
+  if(!node || !chartOf(node))return;
+  const next=structuredClone(node);
+  changeChart(next,key,value);
+  if(JSON.stringify(next.data)===JSON.stringify(node.data))return refresh();
+  const resized=next.size.some((v,i)=>Math.abs(v-node.size[i])>.00001);
+  edit(d=>{
+    Object.assign(d.shapes.find(s=>s.id===id)!,next);
+    if(resized)resetRoutes(d,id);
+  });
+  if(resized)viewport?.fit();
+}
+function choose(id: string, part?:number) {
   if (!editor || editor.presenting) return;
   if (tool === 'link' && id) {
     if (!editor.doc.shapes.some((n) => n.id === id)) return;
@@ -155,7 +175,8 @@ function choose(id: string) {
       return;
     }
   }
-  selected = new Set([id]);
+  selected = new Set(id ? [id] : []);
+  if (tool==='select' && part!==undefined) return updateChart(id,'pick',String(part));
   refresh();
 }
 function insert(key: string, point?: Vec) {
@@ -193,6 +214,7 @@ async function open(doc: Diagram, id: string = uid()) {
   try {
     viewport = new Viewport($('stage'), {
       choose,
+      chart:updateChart,
       menu: showMenu,
       select(ids) {
         selected = ids;
@@ -224,7 +246,9 @@ async function open(doc: Diagram, id: string = uid()) {
   assignTool('select');
   refresh();
   persist();
-  const angle = modeOf(doc) || doc.shapes.some((n) => n.kind === 'uml') ? 'top' : 'iso';
+  const angle = modeOf(doc) || doc.shapes.some((n) => n.kind === 'uml') ? 'top' :
+    doc.shapes.some(n=>chartOf(n)?.type==='sync')?'iso':
+    doc.shapes.some(n=>chartOf(n))?'spatial':'iso';
   $<HTMLSelectElement>('angle').value = angle;
   viewport.fit(angle);
   if (doc.camera) {
@@ -385,7 +409,7 @@ async function action(id: string) {
     if (el.closest('nav')) el.removeAttribute('open');
   });
   const [command, key] = id.split(':');
-  if (editor?.presenting && !['exit', 'fit', 'in', 'out', 'iso', 'top', 'front', 'side'].includes(command))
+  if (editor?.presenting && !['exit', 'fit', 'in', 'out', 'iso', 'top', 'front', 'side','spatial'].includes(command))
     return;
   switch (command) {
     case 'home':
@@ -433,6 +457,28 @@ async function action(id: string) {
   const current = editor,
     doc = current.doc;
   switch (command) {
+    case 'chart': {
+      const id=root.querySelector<HTMLElement>('[data-chart-id]')?.dataset.chartId;
+      if(id)updateChart(id,key,'');
+      break;
+    }
+    case 'wrap':
+      edit(d=>{selected=new Set([wrapSpace(d,selected).id]);});
+      viewport.fit();
+      break;
+    case 'unwrap':
+      edit(d=>{
+        const n=d.shapes.find(n=>selected.has(n.id));
+        if(n)unwrapSpace(d,n);
+      });
+      break;
+    case 'fold':
+      edit(d=>{
+        const n=d.shapes.find(n=>selected.has(n.id));
+        if(n?.kind==='space')n.data.folded=!n.data.folded;
+      });
+      viewport.fit();
+      break;
     case 'uml-code':
       if (!modeOf(doc)) return;
       dialog('UML 代码', umlPanel(doc));
@@ -493,6 +539,10 @@ async function action(id: string) {
       const node = doc.shapes.find(n => selected.has(n.id));
       if (node)
         edit((d) => {
+          if(node.kind==='space'){
+            selected=new Set([duplicateSpace(d,node)]);
+            return;
+          }
           const copy = structuredClone(node);
           copy.id = uid();
           selected = new Set([copy.id]);
@@ -539,6 +589,7 @@ async function action(id: string) {
     case 'top':
     case 'front':
     case 'side':
+    case 'spatial':
     case 'iso':
       $<HTMLSelectElement>('angle').value = command;
       viewport.fit(command);
@@ -560,9 +611,37 @@ root.addEventListener('dragstart', (e) => {
   const id = (e.target as Element).closest<HTMLElement>('[draggable=true]')?.dataset.action;
   if (id?.startsWith('add:')) e.dataTransfer?.setData('application/x-dimscope', id.slice(4));
 });
+let previewFrame=0;
+root.addEventListener('input', (e) => {
+  const input=e.target as HTMLInputElement;
+  if(input.type==='range' && input.dataset.chart) {
+    const output=input.parentElement?.querySelector('output');
+    if(output)output.textContent=Number(input.value)<0?'关闭':input.value;
+    // Render the current cut without adding a history entry for every pointer move.
+    cancelAnimationFrame(previewFrame);
+    previewFrame=requestAnimationFrame(()=>{
+      if(!input.isConnected || !editor || editor.presenting) return;
+      const id=input.closest<HTMLElement>('[data-chart-id]')!.dataset.chartId;
+      const doc=structuredClone(editor.doc);
+      const node=doc.shapes.find(n=>n.id===id);
+      if(!node)return;
+      changeChart(node,input.dataset.chart!,input.value);
+      viewport?.draw(visibleSpaces(doc),selected);
+    });
+  }
+});
 root.addEventListener('change', (e) => {
   const input = e.target as HTMLInputElement;
   const { value } = input;
+  if(input.dataset.chart && editor && !editor.presenting){
+    cancelAnimationFrame(previewFrame);
+    const id=input.closest<HTMLElement>('[data-chart-id]')!.dataset.chartId!;
+    try{
+      if(input.type==='number' && (!value || !input.validity.valid))throw Error('请填写 '+input.min+' 至 '+input.max+' 的有效数值。');
+      updateChart(id,input.dataset.chart,input.type==='checkbox'?String(Number(input.checked)):value);
+    }catch(error){message(error);refresh();}
+    return;
+  }
   if (input.id === 'diagram-mode' && editor && viewport) {
     const mode = value === 'free' ? undefined : value;
     try {
@@ -590,6 +669,18 @@ root.addEventListener('change', (e) => {
   if (input.dataset.field === 'kind' && editor && modeOf(editor.doc) && !modeOf(editor.doc)!.links.includes(value))
     return refresh();
   const [key, index] = input.dataset.field.split(':');
+  if(key==='spaceId' && editor){
+    const id=[...selected][0];
+    if(value && descendants(editor.doc,selected).has(value)){
+      message('空间不能包含自身或上级空间。');
+      return refresh();
+    }
+    edit(d=>{
+      const n=d.shapes.find(n=>n.id===id)!;
+      if(value)n.spaceId=value;else delete n.spaceId;
+    });
+    return;
+  }
   edit((doc) => {
     const obj = [...doc.shapes, ...doc.links].find((o) => selected.has(o.id));
     if (!obj) {
@@ -600,14 +691,20 @@ root.addEventListener('change', (e) => {
     else if ((key === 'size' || key === 'position') && 'position' in obj) {
       const v = Number(value);
       if (value && Number.isFinite(v) && Math.abs(v) <= 100000 && (key !== 'size' || v > 0)) {
-        obj[key][Number(index)] = v;
-        resetRoutes(doc, obj.id);
+        if(key==='position'){
+          const delta:Vec=[0,0,0];
+          delta[Number(index)]=v-obj.position[Number(index)];
+          moveShapes(doc,new Set([obj.id]),delta);
+        }else{
+          obj.size[Number(index)] = v;
+          resetRoutes(doc, obj.id);
+        }
       } else {
         input.value = String(obj[key][Number(index)]);
         message('请填写有效数值，尺寸必须为正数。');
       }
     }
-  }, true);
+  }, key!=='position' || !editor?.doc.shapes.some(n=>n.spaceId && selected.has(n.id)));
 });
 window.addEventListener('keydown', (e) => {
   if (modal.open || e.altKey) return;

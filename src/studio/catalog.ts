@@ -5,6 +5,8 @@ import { VectorPanel } from '../vector-text';
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { makeShape } from './diagram.ts';
+import { chartKinds, chartSize, defaults, titles } from './spatial/model';
+import { drawChart } from './spatial/draw';
 import type { Shape, Vec } from './diagram.ts';
 
 export const palette = ['#3175ee', '#00a8b4', '#7755de', '#e99531', '#e75880', '#299f72', '#647792', '#233750'];
@@ -15,7 +17,7 @@ export interface ShapeType {
   color: string;
   fields?: Record<string, string>;
   defaults?: Record<string, string>;
-  draw: (shape: Shape, span?: number) => T.Object3D;
+  draw: (shape: Shape, span?: number, labels?: boolean) => T.Object3D;
   label?: boolean;
   resizePlane?: 'xz';
 }
@@ -26,6 +28,8 @@ export function registerShape(key: string, type: ShapeType) {
 }
 export function createShape(key: string, at: Vec, name?: string) {
   const def = catalog.get(key)!;
+  const chart = chartKinds.find(k=>key==='spatial.'+k);
+  if (chart) return makeShape(key, name ?? def.title, at, def.size, def.color, {chart:defaults(chart)});
   return makeShape(key, name ?? def.title, at, def.size, def.color, { ...def.defaults });
 }
 function solid(geometry: T.BufferGeometry, color: string) {
@@ -211,6 +215,29 @@ registerShape('switch', {
   size: [3.4, 0.75, 1.8],
   color: palette[2],
   draw: (n) => array(n, 1, true),
+});
+
+for (const type of chartKinds) {
+  registerShape('spatial.'+type, {
+    title: titles[type], category:'多维计算', size:chartSize(defaults(type)), color:'#226bd4',
+    label:false, draw:(n,_span,labels)=>drawChart(n,labels),
+  });
+}
+registerShape('space', {
+  title:'空间容器', category:'多维计算', size:[10,6,8], color:'#3a78c7',
+  draw(n) {
+    if(n.data.folded===true) return array(n,3);
+    const group = new T.Group();
+    const box = new T.BoxGeometry(...n.size);
+    group.add(new T.LineSegments(new T.EdgesGeometry(box),new T.LineBasicMaterial({color:n.color})));
+    box.dispose();
+    const base = new T.Mesh(new T.BoxGeometry(n.size[0],.055,n.size[2]),
+      new T.MeshBasicMaterial({color:n.color,transparent:true,opacity:.11,depthWrite:false}));
+    base.position.y = -n.size[1]/2;
+    base.raycast=()=>{};
+    group.add(base);
+    return group;
+  },
 });
 
 for (const [key,def] of symbols) {

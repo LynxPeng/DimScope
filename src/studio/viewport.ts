@@ -7,15 +7,17 @@ import { angles, fit, populate, scene, linkObject, resizeObject } from './scene.
 import type { CameraPose, Diagram, Shape, Vec } from './diagram.ts';
 import { catalog } from './catalog.ts';
 import { ResizeHandles } from './resize.ts';
-import { translate } from './diagram';
+import { descendants, translate } from './diagram';
 import { lanes } from './uml/paths';
 import { navigation, primary } from './mouse';
 import { SelectionOverlay } from './selection';
+import { chartOf, chartSize, changeChart } from './spatial/model';
 
 const CLICK_THRESHOLD = 4;
 export type Tool = 'select' | 'link' | 'pan' | 'orbit';
 type Actions = {
-  choose: (id: string) => void;
+  choose: (id: string, part?:number) => void;
+  chart: (id:string, field:string, value:string)=>void;
   select: (ids: Set<string>) => void;
   move: (ids: Set<string>, delta: Vec) => void;
   transform: (shape: Shape) => void;
@@ -56,7 +58,8 @@ export class Viewport {
   private presenting = false;
   private drag?: {
     pointer: number; start: T.Vector2; id: string; node?: Shape; ids: Set<string>;
-    axis: boolean; toggle: boolean; delta?: Vec; marquee?: boolean;
+    axis: boolean; toggle: boolean; delta?: Vec; marquee?: boolean; part?:number;
+    interval?: {key:'start'|'duration'; value:number};
   };
   private initialZoom = 1;
   constructor(host: HTMLElement, actions: Actions) {
@@ -171,7 +174,7 @@ export class Viewport {
     const scale = this.doc.view.snap ? 2 : 100;
     return pt.toArray().map((x) => Math.round(x * scale) / scale) as Vec;
   }
-  private begin(e: PointerEvent, id: string, axis = false) {
+  private begin(e: PointerEvent, id: string, axis = false, part?:number) {
     e.preventDefault();
     e.stopImmediatePropagation();
     this.canvas.focus({ preventScroll: true });
@@ -179,15 +182,16 @@ export class Viewport {
     this.drag = {
       pointer: e.pointerId, start: new T.Vector2(e.clientX, e.clientY), id, axis,
       toggle: this.tool === 'select' && (e.ctrlKey || e.metaKey),
-      node: this.doc.shapes.find(n => n.id === id),
+      node: this.doc.shapes.find(n => n.id === id), part,
       ids: this.selected.has(id) ? this.selected : new Set([id]),
     };
     if (axis) this.canvas.style.cursor = 'ns-resize';
   }
   private pick() {
     let root = this.ray.intersectObjects(this.content.children, true)[0]?.object;
+    const part = root?.userData.part;
     while (root?.parent && root.parent !== this.content) root = root.parent;
-    return root?.userData.id ?? '';
+    return {id:root?.userData.id ?? '',part};
   }
   private down = (e: PointerEvent) => {
     if (!e.isPrimary || this.drag) return;
@@ -214,7 +218,8 @@ export class Viewport {
       const node = this.doc.shapes.find(n => this.selected.has(n.id));
       if (node) return this.begin(e, node.id, true);
     }
-    this.begin(e, this.pick());
+    const hit=this.pick();
+    this.begin(e, hit.id, false, hit.part);
   };
   private move = (e: PointerEvent) => {
     const camera = this.cameraDrag;
@@ -247,6 +252,23 @@ export class Viewport {
     const node = drag.node;
     if (!node) return;
     const unit = 20 / this.canvas.clientHeight / this.camera.zoom;
+    const chart = chartOf(node);
+    if (chart?.type==='streams' && !drag.axis && !drag.toggle && drag.part===chart.task &&
+        this.selected.size===1 && this.selected.has(node.id) && (drag.interval || (!e.shiftKey && !drag.delta))) {
+      // Project the time axis into screen space so orbiting does not reverse the edit.
+      const m=this.camera.matrixWorldInverse.elements;
+      const scale=m[0]**2+m[1]**2;
+      if (scale<.01) return;
+      const offset=(m[0]*dx-m[1]*dy)*unit/scale*chartSize(chart)[0]/node.size[0]/1.4;
+      const key=drag.interval?.key ?? (e.altKey?'duration':'start');
+      const value=T.MathUtils.clamp(Math.round((chart.tasks[chart.task][key]+offset)*10)/10,key==='duration'?.1:0,100);
+      drag.interval={key,value};
+      const next=structuredClone(node);
+      changeChart(next,key,String(value));
+      this.preview(drag.ids,undefined,next);
+      this.overlay.showHeight(value,false,e,key==='duration'?'时长 ':'开始 ',' ms');
+      return;
+    }
     const normal = this.camera.getWorldDirection(new T.Vector3());
     const origin = new T.Vector3(...node.position);
     const lift = drag.axis || e.shiftKey ? this.overlay.liftScale : 0;
@@ -270,8 +292,10 @@ export class Viewport {
     else this.overlay.finish();
   };
 
-  private indexDrag(ids: Set<string>) {
+  private indexDrag(selection: Set<string>) {
+    const ids = descendants(this.doc,selection);
     return {
+      ids,
       routes: lanes(this.doc),
       objects: new Map(this.content.children.map(o => [o.userData.id, o])),
       nodes: new Map(this.doc.shapes.map(n => [n.id, n])),
@@ -284,7 +308,7 @@ export class Viewport {
       this.dragIndex = this.indexDrag(ids);
       if (!resized) this.overlay.show(this.dragIndex.moving, true, this.doc.view.labels);
     }
-    const { objects, nodes, moving, links, routes } = this.dragIndex;
+    const { objects, nodes, moving, links, routes, ids: translated } = this.dragIndex;
     const replace = (id: string, object: T.Object3D) => {
       const old = objects.get(id)!;
       this.content.remove(old);
@@ -305,7 +329,7 @@ export class Viewport {
         this.overlay.setBox(next);
       }
       for (const link of links) {
-        if (delta && ids.has(link.from) && ids.has(link.to)) {
+        if (delta && translated.has(link.from) && translated.has(link.to)) {
           const root = objects.get(link.id)!;
           delete root.userData.signature;
           root.position.fromArray(delta);
@@ -320,7 +344,7 @@ export class Viewport {
       this.cameraDrag = undefined;
       if (camera.menu && !camera.moved && Math.hypot(e.clientX - camera.x, e.clientY - camera.y) < CLICK_THRESHOLD) {
         this.setRay(e);
-        this.actions.menu(this.pick(), e.clientX, e.clientY);
+        this.actions.menu(this.pick().id, e.clientX, e.clientY);
       }
       return;
     }
@@ -329,7 +353,9 @@ export class Viewport {
     this.finishDrag();
     const previous = this.clicked;
     this.clicked = '';
-    if (drag.marquee) {
+    if (drag.interval) {
+      this.actions.chart(drag.id,drag.interval.key,String(drag.interval.value));
+    } else if (drag.marquee) {
       const ids = this.overlay.enclosed(this.doc.shapes, drag.start, new T.Vector2(e.clientX, e.clientY));
       if (drag.toggle) for (const id of this.selected) ids.add(id);
       this.actions.select(ids);
@@ -341,7 +367,7 @@ export class Viewport {
       if (drag.id && !ids.delete(drag.id)) ids.add(drag.id);
       this.actions.select(ids);
     } else if (!drag.axis) {
-      this.actions.choose(drag.id);
+      this.actions.choose(drag.id,drag.part);
       if (drag.node && this.tool === 'select') {
         // Browsers only dispatch dblclick for the physical left button.
         if (e.button !== 0 && previous === drag.id && e.timeStamp - this.clickTime < 450)

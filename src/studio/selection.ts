@@ -95,9 +95,9 @@ export class SelectionOverlay {
       ray.distanceSqToSegment(down, this.point.copy(down).setY(down.y - LENGTH)) <= HEAD_RADIUS ** 2;
   }
 
-  showHeight(y: number, group: boolean, pointer: PointerEvent) {
+  showHeight(y: number, group: boolean, pointer: PointerEvent, label=group?'ΔY ':'Y ', suffix='') {
     this.readout.hidden = false;
-    this.readout.textContent = (group ? 'ΔY ' : 'Y ') + Number(y.toFixed(2));
+    this.readout.textContent = label + Number(y.toFixed(2)) + suffix;
     const rect = this.host.getBoundingClientRect();
     this.readout.style.left = Math.min(rect.width - 95, pointer.clientX - rect.left + 30) + 'px';
     this.readout.style.top = pointer.clientY - rect.top + 'px';

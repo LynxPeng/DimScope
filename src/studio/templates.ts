@@ -1,6 +1,7 @@
 import { blank, connect } from './diagram.ts';
 import type { Diagram, Vec, Shape } from './diagram.ts';
 import { createShape, palette } from './catalog.ts';
+import { defaults, chartSize, type Chart } from './spatial/model.ts';
 
 function network() {
   const doc = blank('卷积神经网络');
@@ -16,14 +17,9 @@ function network() {
     const node = createShape('tensor', [(i - 2.5) * 4, 0, 0], name);
     node.size = size;
     node.color = palette[c];
-    node.data.dimensions = [
-      '224 × 224 × 3',
-      '224 × 224 × 64',
-      '112 × 112 × 64',
-      '112 × 112 × 128',
-      '1024',
-      '10',
-    ][i];
+    node.data.dimensions = ['224 × 224 × 3', '224 × 224 × 64', '112 × 112 × 64', '112 × 112 × 128', '1024', '10'][
+      i
+    ];
     doc.shapes.push(node);
     if (i) connect(doc, doc.shapes[i - 1].id, node.id);
   });
@@ -61,8 +57,29 @@ function uml() {
   connect(doc, order.id, item.id, 'references');
   return doc;
 }
+function spatial(title: string, type: Chart['type'], three = false) {
+  return () => {
+    const doc = blank(title),
+      chart = defaults(type, three);
+    const shape = createShape('spatial.' + type, [0, 0, 0], title);
+    shape.data.chart = chart;
+    shape.size = chartSize(chart);
+    doc.shapes.push(shape);
+    doc.view.grid = false;
+    return doc;
+  };
+}
+export const spatialTemplates = new Map<string, () => Diagram>([
+  ['mesh3', spatial('32 卡三维并行', 'mesh', true)],
+  ['mesh4', spatial('16 卡四维并行', 'mesh')],
+  ['pipeline', spatial('GPipe 与 1F1B', 'pipeline')],
+  ['streams', spatial('计算与通信重叠', 'streams')],
+  ['ring', spatial('Ring All-Reduce', 'ring')],
+  ['sync', spatial('慢卡与同步等待', 'sync')],
+]);
 export const templates = new Map<string, () => Diagram>([
   ['network', network],
   ['cluster', cluster],
   ['uml', uml],
+  ...spatialTemplates,
 ]);

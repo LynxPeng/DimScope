@@ -296,6 +296,21 @@ h2 {
   font-weight: 600;
   border-top: 1px solid #e6ebf4;
 }
+.spatial-templates { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.right .sp-panel { display:grid; gap:12px; padding:14px; }
+.sp-panel h4 { margin:5px 0 0; font-weight:600; }
+.sp-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.sp-pair button { padding:7px 2px; color:var(--blue); background:var(--hover); white-space:normal; }
+.sp-pair button:hover:not(:disabled) { background:#dceaff; }
+.sp-result,.sp-note,.sp-warning { line-height:1.65; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.sp-note { color:#506682; font-size:12px; }
+.sp-result,.sp-warning { background:#edf4ff; color:#1b539f; padding:8px; font-size:12px; border-radius:5px; }
+.sp-warning { color:#a62547; background:#fff1f3; }
+.sp-range output { float:right; color:var(--blue); }
+.sp-panel .sp-range input { padding:0; accent-color:var(--blue); cursor:ew-resize; }
+.sp-panel .toggle { margin:0; }
+.right section>button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.sp-pair label { min-width:0; }
 .paper svg {
   box-sizing: content-box;
   color: #5783c7;

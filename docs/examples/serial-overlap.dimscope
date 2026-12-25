@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "title": "串行与重叠对照",
+  "shapes": [
+    {
+      "id": "fadbeacc-f9ec-4b11-98e5-08c08386536b",
+      "kind": "spatial.streams",
+      "name": "计算与通信重叠",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        23.2,
+        8,
+        9
+      ],
+      "color": "#226bd4",
+      "data": {
+        "chart": {
+          "type": "streams",
+          "tasks": [
+            {
+              "gpu": 0,
+              "stream": 2,
+              "start": 0,
+              "duration": 1,
+              "name": "H2D"
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 1,
+              "duration": 3,
+              "name": "梯度",
+              "after": [
+                0
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 1,
+              "start": 6,
+              "duration": 3,
+              "name": "归约",
+              "after": [
+                1,
+                6
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 4,
+              "duration": 3,
+              "name": "独立计算",
+              "after": [
+                1
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 9,
+              "duration": 1,
+              "name": "更新",
+              "after": [
+                2,
+                3
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 2,
+              "start": 0,
+              "duration": 1,
+              "name": "H2D"
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 1,
+              "duration": 5,
+              "name": "梯度",
+              "after": [
+                5
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 1,
+              "start": 6,
+              "duration": 3,
+              "name": "归约",
+              "after": [
+                1,
+                6
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 6,
+              "duration": 3,
+              "name": "独立计算",
+              "after": [
+                6
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 9,
+              "duration": 1,
+              "name": "更新",
+              "after": [
+                7,
+                8
+              ]
+            }
+          ],
+          "task": 2,
+          "slice": 7.5,
+          "gap": 3
+        }
+      },
+      "ports": [],
+      "spaceId": "aa110344-a7c9-40fc-9dc7-b05d55bfeaa7"
+    },
+    {
+      "id": "aa110344-a7c9-40fc-9dc7-b05d55bfeaa7",
+      "kind": "space",
+      "name": "计算通信重叠 · 10 ms",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "size": [
+        25.2,
+        10,
+        11
+      ],
+      "color": "#3a78c7",
+      "data": {},
+      "ports": []
+    },
+    {
+      "id": "7997e3e2-61b9-4ed6-92b8-b44ca241c868",
+      "kind": "spatial.streams",
+      "name": "串行调度",
+      "position": [
+        0,
+        15.5,
+        0
+      ],
+      "size": [
+        23.2,
+        8,
+        9
+      ],
+      "color": "#226bd4",
+      "data": {
+        "chart": {
+          "type": "streams",
+          "tasks": [
+            {
+              "gpu": 0,
+              "stream": 2,
+              "start": 0,
+              "duration": 1,
+              "name": "H2D"
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 1,
+              "duration": 3,
+              "name": "梯度",
+              "after": [
+                0
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 1,
+              "start": 6,
+              "duration": 3,
+              "name": "归约",
+              "after": [
+                1,
+                6
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 9,
+              "duration": 3,
+              "name": "独立计算",
+              "after": [
+                2
+              ]
+            },
+            {
+              "gpu": 0,
+              "stream": 0,
+              "start": 12,
+              "duration": 1,
+              "name": "更新",
+              "after": [
+                2,
+                3
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 2,
+              "start": 0,
+              "duration": 1,
+              "name": "H2D"
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 1,
+              "duration": 5,
+              "name": "梯度",
+              "after": [
+                5
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 1,
+              "start": 6,
+              "duration": 3,
+              "name": "归约",
+              "after": [
+                1,
+                6
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 9,
+              "duration": 3,
+              "name": "独立计算",
+              "after": [
+                7
+              ]
+            },
+            {
+              "gpu": 1,
+              "stream": 0,
+              "start": 12,
+              "duration": 1,
+              "name": "更新",
+              "after": [
+                7,
+                8
+              ]
+            }
+          ],
+          "task": 2,
+          "slice": 7.5,
+          "gap": 3
+        }
+      },
+      "ports": [],
+      "spaceId": "6d2b411e-b62f-4cc0-8a8f-c85c1f4c12a5"
+    },
+    {
+      "id": "6d2b411e-b62f-4cc0-8a8f-c85c1f4c12a5",
+      "kind": "space",
+      "name": "串行 · 13 ms",
+      "position": [
+        0,
+        15.5,
+        0
+      ],
+      "size": [
+        25.2,
+        10,
+        11
+      ],
+      "color": "#3a78c7",
+      "data": {},
+      "ports": []
+    }
+  ],
+  "links": [],
+  "events": [],
+  "data": {},
+  "view": {
+    "background": "#f5f8fc",
+    "grid": false,
+    "snap": true,
+    "labels": true
+  }
+}

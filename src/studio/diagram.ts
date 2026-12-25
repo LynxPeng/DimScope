@@ -1,9 +1,11 @@
 import { checkMode, modeOf } from './uml/schema.ts';
+import { checkChart } from './spatial/model.ts';
 export type Vec = [number, number, number];
 export type CameraPose = { direction: Vec; target: Vec; zoom: number };
 export type Data = Record<string, unknown>;
 type Entity = { id: string; kind: string; name: string; color: string; data: Data };
 export type Shape = Entity & {
+  spaceId?: string;
   position: Vec;
   size: Vec;
   ports: { id: string; position: Vec }[];
@@ -71,8 +73,9 @@ export function connect(doc: Diagram, from: string, to: string, kind = 'arrow', 
 }
 export function remove(doc: Diagram, selection: string | ReadonlySet<string>) {
   const selected = typeof selection === 'string' ? new Set([selection]) : selection;
-  doc.shapes = doc.shapes.filter(n => !selected.has(n.id));
-  doc.links = doc.links.filter(e => !selected.has(e.id) && !selected.has(e.from) && !selected.has(e.to));
+  doc.shapes = doc.shapes.filter((n) => !selected.has(n.id));
+  for (const n of doc.shapes) if (n.spaceId && selected.has(n.spaceId)) delete n.spaceId;
+  doc.links = doc.links.filter((e) => !selected.has(e.id) && !selected.has(e.from) && !selected.has(e.to));
   const ids = new Set([...doc.shapes, ...doc.links].map((n) => n.id));
   doc.events = doc.events.filter((e) => ids.has(e.target));
 }
@@ -80,11 +83,104 @@ export function translate([x, y, z]: Vec, [dx, dy, dz]: Vec): Vec {
   return [x + dx, y + dy, z + dz];
 }
 
-export function moveShapes(doc: Diagram, ids: ReadonlySet<string>, delta: Vec) {
+export function descendants(doc: Diagram, selection: ReadonlySet<string>) {
+  const ids = new Set(selection);
+  const children = new Map<string, string[]>();
+  for (const n of doc.shapes)
+    if (n.spaceId) {
+      if (!children.has(n.spaceId)) children.set(n.spaceId, []);
+      children.get(n.spaceId)!.push(n.id);
+    }
+  for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
+  return ids;
+}
+export function wrapSpace(doc: Diagram, selection: ReadonlySet<string>) {
+  const nodes = doc.shapes.filter((n) => selection.has(n.id));
+  if (!nodes.length || nodes.some((n) => n.spaceId !== nodes[0].spaceId))
+    throw Error('请选择同一层中的图形，再创建空间。');
+  const axes = [0, 1, 2];
+  const min = axes.map((i) => Math.min(...nodes.map((n) => n.position[i] - n.size[i] / 2)));
+  const max = axes.map((i) => Math.max(...nodes.map((n) => n.position[i] + n.size[i] / 2)));
+  const space = makeShape(
+    'space',
+    '空间 ' + (1 + doc.shapes.filter((n) => n.kind === 'space').length),
+    axes.map((i) => (min[i] + max[i]) / 2) as Vec,
+    axes.map((i) => max[i] - min[i] + 2) as Vec,
+    '#3a78c7',
+  );
+  if (space.size.some((x) => x > 100000)) throw Error('空间尺寸超出范围。');
+  if (nodes[0].spaceId) space.spaceId = nodes[0].spaceId;
+  for (const n of nodes) n.spaceId = space.id;
+  doc.shapes.push(space);
+  return space;
+}
+export function unwrapSpace(doc: Diagram, space: Shape) {
+  if (space.kind !== 'space') return;
+  for (const n of doc.shapes)
+    if (n.spaceId === space.id) {
+      if (space.spaceId) n.spaceId = space.spaceId;
+      else delete n.spaceId;
+    }
+  remove(doc, space.id);
+}
+// A folded container proxies its children's external connections only in the
+// display projection. Exported ports, routes and event targets stay intact.
+export function visibleSpaces(doc: Diagram): Diagram {
+  if (!doc.shapes.some((n) => n.kind === 'space' && n.data.folded === true)) return doc;
+  const byId = new Map(doc.shapes.map((n) => [n.id, n]));
+  const proxy = new Map<string, string>();
+  for (const n of doc.shapes) {
+    let parent = n.spaceId;
+    while (parent) {
+      const p = byId.get(parent);
+      if (p?.data.folded === true) proxy.set(n.id, parent);
+      parent = p?.spaceId;
+    }
+  }
+  const shapes = doc.shapes
+    .filter((n) => !proxy.has(n.id))
+    .map((n) => (n.kind === 'space' && n.data.folded === true ? { ...n, size: [4, 2, 3] as Vec } : n));
+  const links = doc.links.flatMap((e) => {
+    const from = proxy.get(e.from) ?? e.from,
+      to = proxy.get(e.to) ?? e.to;
+    if (from === e.from && to === e.to) return [e];
+    return from === to ? [] : [{ ...e, from, to, fromPort: undefined, toPort: undefined, route: undefined }];
+  });
+  return { ...doc, shapes, links };
+}
+export function duplicateSpace(doc: Diagram, space: Shape) {
+  const group = descendants(doc, new Set([space.id]));
+  const ids = new Map<string, string>(Array.from(group, (id) => [id, uid()]));
+  const nodes = structuredClone(doc.shapes.filter((n) => group.has(n.id)));
+  for (const n of nodes) {
+    if (n.id === space.id) n.name += ' 副本';
+    n.id = ids.get(n.id)!;
+    if (n.spaceId) n.spaceId = ids.get(n.spaceId) ?? n.spaceId;
+    delete n.data.umlAlias;
+    doc.shapes.push(n);
+  }
+  for (const e of doc.links.slice())
+    if (group.has(e.from) && group.has(e.to)) {
+      const copy = structuredClone(e);
+      copy.id = uid();
+      ids.set(e.id, copy.id);
+      copy.from = ids.get(e.from)!;
+      copy.to = ids.get(e.to)!;
+      doc.links.push(copy);
+    }
+  for (const e of doc.events.slice())
+    if (ids.has(e.target)) doc.events.push({ ...structuredClone(e), target: ids.get(e.target)! });
+  const id = ids.get(space.id)!;
+  moveShapes(doc, new Set([id]), [space.size[0] + 1, 0, 0]);
+  return id;
+}
+export function moveShapes(doc: Diagram, selection: ReadonlySet<string>, delta: Vec) {
+  const ids = descendants(doc, selection);
   for (const node of doc.shapes) if (ids.has(node.id)) node.position = translate(node.position, delta);
   for (const link of doc.links) {
-    const from = ids.has(link.from), to = ids.has(link.to);
-    if (from && to && link.route) link.route = link.route.map(p => translate(p, delta));
+    const from = ids.has(link.from),
+      to = ids.has(link.to);
+    if (from && to && link.route) link.route = link.route.map((p) => translate(p, delta));
     else if (from || to) delete link.route;
   }
 }
@@ -146,6 +242,7 @@ export function parseDiagram(raw: string): Diagram {
       !Array.isArray(n.ports)
     )
       fail();
+    checkChart(n);
     ids.add(n.id);
     const local = new Set<string>();
     for (const p of n.ports) {
@@ -153,6 +250,18 @@ export function parseDiagram(raw: string): Diagram {
       local.add(p.id);
     }
     ports.set(n.id, local);
+  }
+  const spaces = new Map(d.shapes.filter((n) => n.kind === 'space').map((n) => [n.id, n]));
+  const checked = new Set<string>();
+  for (const n of d.shapes) {
+    let parent = n.spaceId;
+    const path = new Set<string>();
+    while (parent !== undefined && !checked.has(parent)) {
+      if (!spaces.has(parent) || path.has(parent)) fail();
+      path.add(parent);
+      parent = spaces.get(parent)!.spaceId;
+    }
+    for (const id of path) checked.add(id);
   }
   const endpoint = (id: string, p?: string) => ports.has(id) && (p === undefined || ports.get(id)!.has(p));
   for (const e of d.links) {

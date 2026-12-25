@@ -12,7 +12,7 @@ export function shapeObject(n: Shape, labels: boolean, span?: number) {
   const root = new T.Group();
   root.userData.id = n.id;
   root.position.fromArray(n.position);
-  root.add(type.draw(n,span));
+  root.add(type.draw(n,span,labels));
   if (labels && type.label !== false && n.name) {
     const label = caption(n.name);
     label.position.y = n.size[1] / 2 + 0.7;
@@ -107,6 +107,7 @@ export function linkObject(e: Link, nodes: Map<string, Shape>, selected: boolean
   return group;
 }
 export const angles: Record<string, Vec> = {
+  spatial: [5, 7, 19],
   iso: [8, 10, 15],
   front: [0, 0, 1],
   side: [1, 0, 0],
@@ -200,7 +201,7 @@ export function previews(items: Map<string, Diagram>) {
   const result = new Map<string, string>();
   try {
     for (const [key, doc] of items) {
-      const single = doc.shapes.length === 1;
+      const single = doc.shapes.length === 1 && !key.startsWith('template:');
       const aspect = single ? 1.5 : 2.1;
       const camera = new T.OrthographicCamera(-10 * aspect, 10 * aspect, 10, -10, 0.01, 1e6);
       renderer.setSize(single ? 180 : 630, single ? 120 : 300);
@@ -209,7 +210,8 @@ export function previews(items: Map<string, Diagram>) {
       world.add(content);
       doc.view.labels = false;
       populate(content, doc);
-      fit(camera, new T.Vector3(), content, catalog.get(key)?.resizePlane ? [3, 14, 9] : angles.iso);
+      fit(camera, new T.Vector3(), content, catalog.get(key)?.resizePlane ? [3, 14, 9] :
+        doc.shapes[0]?.kind.startsWith('spatial.') ? angles.spatial : angles.iso);
       installPanelText(world)(() => renderer.render(world, camera));
       result.set(key, renderer.domElement.toDataURL());
       dispose(world);

@@ -4,7 +4,9 @@ import type { Icon } from './icons';
 import { blank } from './diagram';
 import type { Diagram, Link, Shape } from './diagram';
 import { catalog, createShape, linkTypes, palette } from './catalog';
-import { templates } from './templates';
+import { templates, spatialTemplates } from './templates';
+import { chartOf } from './spatial/model';
+import { chartPanel } from './spatial/panel';
 import { previews } from './scene';
 import { modeOf, modes } from './uml/schema';
 import { shortcut } from './mouse';
@@ -99,7 +101,8 @@ function preview(key: string, title: string) {
   return image ? '<img alt="" draggable="false" src="' + image + '">' : esc(title);
 }
 export function welcome() {
-  const cards = Array.from(templates, ([key, build]) => {
+  const cards = (spatial:boolean) => Array.from(templates, ([key, build]) => {
+    if (spatialTemplates.has(key)!==spatial) return '';
     const id = 'template:' + key;
     return `<button data-action="${esc(id)}"><div>${preview(id, key)}</div><strong>${esc(build().title)}</strong></button>`;
   });
@@ -109,7 +112,10 @@ export function welcome() {
     </div><img src="${art}" alt=""></section>
     <section><h2>从模板开始</h2><div class="templates">
       <button data-action="new"><div class="paper">${icon('Plus',35)}</div><strong>空白图表</strong></button>
-      ${cards.join('')}
+      ${cards(false).join('')}
+    </div></section>
+    <section><h2>多维计算与调度</h2><div class="templates spatial-templates">
+      ${cards(true).join('')}
     </div></section>
     <section class="recent"><h2>最近编辑</h2><div id="recent"></div></section>
   </main>`;
@@ -155,7 +161,7 @@ export function workspace() {
         <div class="docname">${icon('File')}<input maxlength="120" aria-label="图表名称" id="title"></div>
         <div class="viewbar"><select id="angle" aria-label="视角">
           <option value="iso">等轴测</option><option value="top">俯视</option><option value="front">正视</option>
-          <option value="side">侧视</option><option value="free" disabled>自由视角</option>
+          <option value="side">侧视</option><option value="spatial">分层斜视</option><option value="free" disabled>自由视角</option>
         </select><i></i>${small('out','缩小','Minus')}<span id="zoom">100%</span>${small('in','放大','Plus')}<i></i>${small('fit','适应窗口','Scan')}</div>
         <div class="exit">${button('exit','退出展示','ArrowLeft')}</div>
       </main>
@@ -204,12 +210,17 @@ function coordinates(shape: Shape, key: 'position'|'size', labels: string[]) {
 }
 
 export function inspector(doc: Diagram, obj?: Shape | Link, count = 0) {
+  const wrap = modeOf(doc) ? '' : '<section>'+button('wrap','创建空间容器','Layers')+'</section>';
   if (count > 1) return `<h3>${icon('Layers')}已选中 ${count} 个图形</h3>
+    ${wrap}
     <section class="tips"><h4>多选操作</h4>
       <p>整体移动 <kbd>拖动选中图形</kbd></p><p>调整高度 <kbd>拖动箭头</kbd></p>
       <p>删除选中图形 <kbd>Delete</kbd></p><p>取消选择 <kbd>Esc</kbd></p>
     </section>`;
-  if (!obj) return canvasInspector(doc);
+  if (!obj) {
+    const n=doc.shapes.length===1 ? doc.shapes[0] : undefined;
+    return (n && chartOf(n) ? '<h3>'+icon('Layers')+esc(catalog.get(n.kind)?.title)+'</h3>'+chartPanel(n) : '')+canvasInspector(doc);
+  }
   const common = `<section><label>名称<input data-field="name" value="${esc(obj.name)}"></label>
     <h4>颜色</h4>${swatches(obj.color,'color')}</section>`;
   if ('from' in obj) {
@@ -222,7 +233,18 @@ export function inspector(doc: Diagram, obj?: Shape | Link, count = 0) {
       ${['class','object'].includes(doc.mode ?? '') ? ['source','target'].map((side,i) =>
         `<label>${i?'终点':'起点'}多重性<input data-field="data:${side}Multiplicity" value="${esc(obj.data[side+'Multiplicity'] ?? '')}"></label>`).join('') : ''}</section>`;
   }
-  return `<h3>${icon('Settings2')}${esc(catalog.get(obj.kind)?.title ?? obj.kind)}属性</h3>${common}
+  const parent=doc.shapes.find(n=>n.id===obj.spaceId);
+  const spaces=doc.shapes.filter(n=>n.kind==='space' && n!==obj);
+  const spaceInfo = spaces.length ? `<section><label>所属空间<select data-field="spaceId"><option value="">顶层画布</option>
+    ${spaces.map(s=>`<option value="${esc(s.id)}" ${s===parent?'selected':''}>${esc(s.name)}</option>`).join('')}</select></label>
+    ${parent ? '<p class="sp-note">局部坐标　'+obj.position.map((v,i)=>Number((v-parent.position[i]).toFixed(2))).join(' / ')+'</p>':''}</section>` : '';
+  const inside=doc.shapes.filter(s=>s.spaceId===obj.id);
+  const spaceActions = obj.kind==='space' ? `<section><h4>直属成员 · ${inside.length}</h4>
+    ${obj.data.folded?'':inside.map(s=>button('pick:'+s.id,s.name,'Box')).join('')}
+    ${button('fold',obj.data.folded?'展开空间':'折叠空间','Layers')}
+    ${button('unwrap','解散并保留成员','Layers')}</section>` : '';
+  return `<h3>${icon('Settings2')}${esc(catalog.get(obj.kind)?.title ?? obj.kind)}属性</h3>
+    ${chartOf(obj)?chartPanel(obj):''}${spaceActions}${common}${spaceInfo}
     <section><h4>位置</h4>${coordinates(obj,'position',['X','Y','Z'])}
-      <h4>尺寸</h4>${coordinates(obj,'size',['宽','高','深'])}</section>${shapeFields(obj)}`;
+      <h4>尺寸</h4>${coordinates(obj,'size',['宽','高','深'])}</section>${shapeFields(obj)}${wrap}`;
 }
